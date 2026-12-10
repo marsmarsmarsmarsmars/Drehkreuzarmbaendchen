@@ -75,8 +75,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     user = crud.authenticate_user(db, form_data.username, form_data.password)
     if not user:
         raise HTTPException(
-            File,
-    UploadFile,_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail=i18n.MESSAGES["invalid_credentials"],
             headers={"WWW-Authenticate": "Bearer"},
         )
@@ -196,6 +195,21 @@ def list_bands(db: Session = Depends(get_db), current_user: models.User = Depend
     for band in crud.get_all_bands(db):
         last = crud._last_issue(db, band.id)
         issued = bool(last and last.action == "ISSUE")
+        issued_date = None
+        returned_date = None
+        if last is not None:
+            if last.action == "ISSUE":
+                issued_date = last.timestamp
+            else:
+                returned_date = last.timestamp
+                prev = (
+                    db.query(models.Issue)
+                    .filter(models.Issue.band_id == band.id, models.Issue.action == "ISSUE")
+                    .order_by(models.Issue.timestamp.desc())
+                    .first()
+                )
+                if prev is not None:
+                    issued_date = prev.timestamp
         result.append(
             BandRead(
                 id=band.id,
@@ -203,6 +217,8 @@ def list_bands(db: Session = Depends(get_db), current_user: models.User = Depend
                 range_id=band.range_id,
                 issued=issued,
                 person_name=last.person_name if issued else None,
+                issued_date=issued_date,
+                returned_date=returned_date,
             )
         )
     return result
@@ -220,6 +236,24 @@ def return_band(band_id: int, db: Session = Depends(get_db), current_user: model
     return ret
 
 
+
+
+@app.get("/api/export")
+def export_endpoint(format: str = "json", db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    from fastapi.responses import JSONResponse, PlainTextResponse
+    data = crud.generate_export_data(db)
+    if format == "csv":
+        lines = ["band_number;issued;person_name"]
+        for row in data:
+            issued = "true" if row["issued"] else "false"
+            person = (row["person_name"] or "").replace(";", ",")
+            lines.append(f"{row['band_number']};{issued};{person}")
+        return PlainTextResponse(
+            "\n".join(lines),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=export.csv"},
+        )
+    return JSONResponse(data)
 
 
 @app.get("/api/first-setup")
@@ -271,20 +305,32 @@ def delete_person_endpoint(person_id: int, db: Session = Depends(get_db), curren
     crud.delete_person(db, person_id)
     return {"detail": "Person gelöscht"}
 
+@app.get("/api/persons/{person_id}", response_model=PersonRead)
+def get_person_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen sehen")
+    return crud.get_person(db, person_id)
+
+
 @app.post("/api/persons/import")
 def import_persons(file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen importieren")
-    import xml.etree.ElementTree as ET
+    import csv
+    import io
     try:
-        content = file.file.read()
-        root = ET.fromstring(content)
+        content = file.file.read().decode("utf-8-sig")
+        first_line = content.splitlines()[0] if content else ""
+        delimiter = ";" if first_line.count(";") >= max(1, first_line.count(",")) else ","
+        reader = csv.reader(io.StringIO(content), delimiter=delimiter)
         count = 0
-        for person_elem in root.findall('.//person'):
-            name = person_elem.findtext('name')
-            email = person_elem.findtext('email')
+        for row in reader:
+            if row and row[0].strip().lower() in ("name", "name;email", "name,email"):
+                continue  # Kopfzeile überspringen
+            name = row[0].strip() if row else ""
+            email = row[1].strip() if len(row) > 1 else None
             if name:
-                crud.create_person(db, name=name, email=email)
+                crud.create_person(db, name=name, email=email or None)
                 count += 1
         return {"detail": f"{count} Personen importiert"}
     except Exception as e:

@@ -45,35 +45,35 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="p-6 w-full max-w-4xl"
-      >
+    <div className="p-6 w-full max-w-4xl">
       <h1 className="text-2xl mb-4">{i18n["dashboard.title"]}</h1>
       <button
         onClick={handleExport}
         className="mb-4 bg-moon-600 hover:bg-moon-500 text-white py-1 px-3 rounded"
-      >Export JSON</button>
+      >{i18n["dashboard.export"]}</button>
       {lastExport && (
         <div className="mb-2 text-sm">{i18n["dashboard.lastExport"].replace("{{time}}", lastExport)}</div>
       )}
-      <table className="min-w-full bg-moon-800 text-white"
-        >
+      {bands.length === 0 && (
+        <p className="mb-4">{i18n["dashboard.empty"]}</p>
+      )}
+      <div className="overflow-x-auto">
+      <table className="min-w-full bg-moon-800 text-white">
         <thead>
           <tr>
-            <th className="p-2">Nummer</th>
-            <th className="p-2">Status</th>
-            <th className="p-2">Person</th>
-            <th className="p-2">Aktionen</th>
+            <th className="p-2">{i18n["bands.column.number"]}</th>
+            <th className="p-2">{i18n["bands.column.status"]}</th>
+            <th className="p-2">{i18n["bands.column.person"]}</th>
+            <th className="p-2">{i18n["people.column.actions"]}</th>
           </tr>
         </thead>
         <tbody>
           {bands.map((b) => (
-            <tr key={b.id} className="border-b border-moon-700"
-              >
+            <tr key={b.id} className="border-b border-moon-700">
               <td className="p-2">{b.number}</td>
-              <td className="p-2">{b.issued ? "Ausgegeben" : "Verfügbar"}</td>
+              <td className="p-2">{b.issued ? i18n["dashboard.status.issued"] : i18n["dashboard.status.available"]}</td>
               <td className="p-2">{b.person_name || "-"}</td>
-              <td className="p-2 space-x-2"
-                >
+              <td className="p-2 space-x-2">
                 {!b.issued && (
                   <button
                     onClick={() => {
@@ -98,6 +98,7 @@ export default function Dashboard() {
           ))}
         </tbody>
       </table>
+      </div>
       {showIssue && selectedBand && (
         <IssueDialog
           band={selectedBand}

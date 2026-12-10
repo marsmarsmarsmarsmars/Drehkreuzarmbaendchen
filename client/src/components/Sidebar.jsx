@@ -14,42 +14,50 @@ export default function Sidebar() {
     return null;
   }
 
-
   const menuItems = [
-    { label: "Armbändchen", to: "/bands" },
+    { label: i18n["menu.bands"], to: "/bands" },
     {
-      label: "Personen",
+      label: i18n["menu.people"],
       to: "/people",
       children: [
-        { label: "anlegen", to: "/people/create" },
-        { label: "importieren", to: "/people/import" },
+        { label: i18n["menu.people.create"], to: "/people/create" },
+        { label: i18n["menu.people.import"], to: "/people/import" },
       ],
     },
-    { label: "Trainingsgruppen", to: "/groups" },
-    { label: "Einstellungen", to: "/settings" },
-    { label: "Anleitung", to: "/guide" },
+    { label: i18n["menu.groups"], to: "/groups" },
+    {
+      label: i18n["menu.settings"],
+      to: "/settings",
+      children: [
+        { label: i18n["settings.ranges"], to: "/settings" },
+        { label: i18n["menu.users"], to: "/users" },
+      ],
+    },
+    { label: i18n["menu.guide"], to: "/guide" },
   ];
 
   return (
     <>
       {/* Hamburger for mobile */}
       <button
+        id="menu-toggle"
         className="md:hidden p-2 fixed top-2 left-2 z-20 bg-moon-700 text-white rounded"
         onClick={toggle}
-        aria-label="Menu öffnen"
+        aria-label={i18n["menu.open"]}
       >
         ☰
       </button>
       {/* Sidebar */}
       <nav
+        id="sidebar"
         className={`fixed inset-y-0 left-0 bg-moon-800 text-white w-64 transform ${open ? "translate-x-0" : "-translate-x-full"} md:translate-x-0 transition-transform duration-200 ease-in-out z-10`}
       >
         <div className="p-4 border-b border-moon-600">
-          <h2 className="text-lg font-bold">{i18n["app.title"] || "Drehkreuz‑Armbändchen"}</h2>
+          <h2 className="text-lg font-bold">{i18n["app.title"]}</h2>
         </div>
         <ul className="mt-2">
           {menuItems.map((item) => (
-            <React.Fragment key={item.to}>
+            <React.Fragment key={item.to + "-" + item.label}>
               <li className="px-4 py-2 hover:bg-moon-700">
                 <Link to={item.to} onClick={() => setOpen(false)}>{item.label}</Link>
               </li>
@@ -62,11 +70,11 @@ export default function Sidebar() {
           ))}
           <li className="px-4 py-2 mt-4 border-t border-moon-600">
             <button onClick={logout} className="w-full text-left hover:bg-moon-700">
-              Abmelden
+              {i18n["menu.logout"]}
             </button>
           </li>
-           </ul>
-        </nav>
+        </ul>
+      </nav>
     </>
   );
 }

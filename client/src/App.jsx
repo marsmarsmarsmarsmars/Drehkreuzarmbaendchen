@@ -10,6 +10,7 @@ import People from "./components/People.jsx";
 import PeopleCreate from "./components/PeopleCreate.jsx";
 import PeopleImport from "./components/PeopleImport.jsx";
 import Groups from "./components/Groups.jsx";
+import Settings from "./components/Settings.jsx";
 import PersonEdit from "./components/PersonEdit.jsx";
 import UsersList from "./components/UsersList.jsx";
 import UserCreate from "./components/UserCreate.jsx";
@@ -22,7 +23,7 @@ export default function App() {
   return (
     <div className="flex h-screen">
       <Sidebar />
-      <div className="flex-1 overflow-auto p-4">
+      <div className="flex-1 min-w-0 overflow-auto p-4 md:ml-64">
         <Routes>
           <Route path="/" element={<Login />} />
           <Route path="/login" element={<Login />} />
@@ -35,6 +36,7 @@ export default function App() {
           <Route path="/people/import" element={token ? <PeopleImport /> : <Navigate to="/login" replace />} />
           <Route path="/people/:personId/edit" element={token ? <PersonEdit /> : <Navigate to="/login" replace />} />
           <Route path="/groups" element={token ? <Groups /> : <Navigate to="/login" replace />} />
+          <Route path="/settings" element={token ? <Settings /> : <Navigate to="/login" replace />} />
           <Route path="/users" element={token ? <UsersList /> : <Navigate to="/login" replace />} />
           <Route path="/users/create" element={token ? <UserCreate /> : <Navigate to="/login" replace />} />
           <Route path="/users/:userId/edit" element={token ? <UserEdit /> : <Navigate to="/login" replace />} />

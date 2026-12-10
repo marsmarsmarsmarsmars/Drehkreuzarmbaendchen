@@ -4,6 +4,7 @@ __pycache__/
 *.sqlite3
 *.db
 venv/
+.venv/
 
 # Node / Vite
 node_modules/
@@ -11,6 +12,14 @@ dist/
 .env
 npm-debug.log
 yarn-error.log
+
+# Backend-Laufzeitdaten (werden zur Laufzeit befüllt)
+backend/export/
+backend/data/
+
+# Playwright
+test-results/
+playwright-report/
 
 # OS files
 Thumbs.db
