@@ -1,3 +1,11 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* App-Shell: #root darf sich auf Viewport-Breite schrumpfen, sonst
+   propagiert der min-content der Tabellen (min-width:auto des Flex-Kinds)
+   einen horizontalen Overflow auf schmalen Screens. */
+#root {
+  width: 100%;
+  min-width: 0;
+}

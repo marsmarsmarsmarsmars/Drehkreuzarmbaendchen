@@ -138,6 +138,8 @@ class BandRead(BaseModel):
     range_id: int
     issued: bool = False
     person_name: Optional[str] = None
+    issued_date: Optional[datetime] = None
+    returned_date: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
