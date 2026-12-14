@@ -1,47 +1,78 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../services/api.ts";
 import i18n from "../i18n/de.json";
 
 export default function PeopleImport() {
+  const navigate = useNavigate();
+  const inputRef = useRef(null);
   const [file, setFile] = useState(null);
   const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+  const [saving, setSaving] = useState(false);
 
-  const handleSubmit = async (e) => {
+  const handleImport = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setError("");
+    setResult("");
     if (!file) {
       setError(i18n["people.import.fileRequired"]);
       return;
     }
-    const formData = new FormData();
-    formData.append("file", file);
+    setSaving(true);
     try {
-      const resp = await api.post("/persons/import", formData, {
+      const fd = new FormData();
+      fd.append("file", file);
+      const resp = await api.post("/persons/import", fd, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      alert(resp.data.detail || i18n["people.import.success"]);
-      setFile(null);
-      setError("");
+      setResult(resp.data?.detail || i18n["people.import.success"]);
     } catch (err) {
-      setError(err.response?.data?.detail || i18n["people.import.error"]);
+      if (err.response?.status === 403) {
+        setError(i18n["error.notAdmin"]);
+      } else {
+        setError(err.response?.data?.detail || i18n["people.import.error"]);
+      }
+      setSaving(false);
     }
   };
 
   return (
-    <div className="max-w-md mx-auto mt-8 p-4 border rounded">
-      <h2 className="text-xl font-bold mb-4">{i18n["people.import.title"]}</h2>
-      {error && <div className="text-red-600 mb-2">{error}</div>}
-      <form onSubmit={handleSubmit}>
-        <div className="mb-2">
-          <label className="block" htmlFor="person-file">{i18n["people.import.file"]}</label>
+    <div className="w-full max-w-xl">
+      <h2 className="text-2xl font-bold mb-4">{i18n["people.import.title"]}</h2>
+      <form onSubmit={handleImport} className="bg-moon-800 text-white p-4 rounded space-y-3">
+        <label className="block">
+          <span className="block mb-1">{i18n["people.import.file"]}</span>
           <input
-            id="person-file"
+            ref={inputRef}
+            id="import-file"
             type="file"
-            accept=".csv"
-            className="w-full p-2 rounded bg-moon-700 text-white"
-            onChange={(e) => setFile(e.target.files[0])}
+            accept=".csv,text/csv"
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            className="w-full text-white bg-moon-900 border border-moon-600 rounded px-2 py-1"
           />
+        </label>
+        <p className="text-xs text-moon-200">{i18n["people.import.hint"]}</p>
+        {result && <p className="text-green-400">{result}</p>}
+        {error && <p className="text-red-400">{error}</p>}
+        <div className="flex gap-2">
+          <button
+            id="import-button"
+            type="submit"
+            disabled={saving}
+            className="bg-moon-600 hover:bg-moon-500 disabled:opacity-50 text-white py-1 px-3 rounded"
+          >
+            {i18n["people.import.button"]}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/people")}
+            className="bg-moon-700 hover:bg-moon-600 text-white py-1 px-3 rounded"
+          >
+            {i18n["button.cancel"]}
+          </button>
         </div>
-        <button type="submit" id="person-import-button" className="bg-blue-500 text-white px-4 py-2 rounded">{i18n["people.import.button"]}</button>
       </form>
     </div>
   );

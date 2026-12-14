@@ -13,3 +13,12 @@ root.render(
     </BrowserRouter>
   </React.StrictMode>
 );
+
+// PWA: Service Worker registrieren (offline-fähig / installierbar auf Android).
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+      // Registrierung darf nie die App blockieren (z. B. im Dev-Server).
+    });
+  });
+}

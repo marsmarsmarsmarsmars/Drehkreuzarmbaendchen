@@ -37,9 +37,31 @@ async def _export_task(db: Session) -> None:
     csv_path = os.path.join(EXPORT_DIR, "export.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, delimiter=";")
-        writer.writerow(["band_number", "issued", "person_name"])
+        writer.writerow(
+            [
+                "band_number",
+                "status",
+                "issued",
+                "person_name",
+                "person_birthdate",
+                "person_gender",
+                "issued_date",
+                "returned_date",
+            ]
+        )
         for row in data:
-            writer.writerow([row["band_number"], row["issued"], row["person_name"]])
+            writer.writerow(
+                [
+                    row["band_number"],
+                    row["status"],
+                    row["issued"],
+                    row["person_name"],
+                    row["person_birthdate"],
+                    row["person_gender"],
+                    row["issued_date"],
+                    row["returned_date"],
+                ]
+            )
 
 
 async def export_worker(db_factory) -> None:

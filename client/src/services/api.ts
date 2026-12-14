@@ -65,24 +65,83 @@ export function useAuth() {
 }
 
 // ---------------------------------------------------------------------------
-// Helper functions for the UI (bands, issue, return, export, ranges, persons)
+// Helper functions for the UI
 // ---------------------------------------------------------------------------
+
+// ---- Bands ----------------------------------------------------------------
 export const fetchBands = async () => {
   const res = await api.get("/bands");
   return res.data;
 };
 
-export const issueBand = async (bandId: number, personName: string) => {
-  await api.post(`/bands/${bandId}/issue`, { person_name: personName });
+/** Issue a band. Either ``personId`` (preferred) or ``personName`` (free text). */
+export const issueBand = async (
+  bandId: number,
+  personName?: string,
+  personId?: number,
+) => {
+  await api.post(`/bands/${bandId}/issue`, {
+    person_name: personName || undefined,
+    person_id: personId ?? undefined,
+  });
 };
 
 export const returnBand = async (bandId: number) => {
   await api.post(`/bands/${bandId}/return`);
 };
 
-export const exportData = async (format: "json" | "csv" = "json") => {
-  const res = await api.get("/export", { params: { format } });
+export const reserveBand = async (bandId: number, personId: number) => {
+  await api.post(`/bands/${bandId}/reserve`, { person_id: personId });
+};
+
+export const cancelReserveBand = async (bandId: number) => {
+  await api.post(`/bands/${bandId}/cancel-reserve`);
+};
+
+export const reportBandLoss = async (bandId: number) => {
+  await api.post(`/bands/${bandId}/loss`);
+};
+
+export const restoreBand = async (bandId: number) => {
+  await api.post(`/bands/${bandId}/restore`);
+};
+
+/** Swap two bands of the same person (50 → 811). */
+export const swapBands = async (bandId: number, targetBandId: number) => {
+  const res = await api.post(`/bands/${bandId}/swap`, {
+    target_band_id: targetBandId,
+  });
   return res.data;
+};
+
+/** Audit trail of a band (newest first). */
+export const bandHistory = async (bandId: number) => {
+  const res = await api.get(`/bands/${bandId}/history`);
+  return res.data;
+};
+
+// ---- Export ----------------------------------------------------------------
+/**
+ * Fetch the export. JSON returns the data directly; CSV is plain text and
+ * must not be treated as JSON (responseType "blob" keeps it untouched).
+ */
+export const exportData = async (format: "json" | "csv" = "json") => {
+  const res = await api.get("/export", {
+    params: { format },
+    responseType: format === "csv" ? "blob" : "json",
+  });
+  return res.data;
+};
+
+// ---- Number ranges ----------------------------------------------------------
+export type RangeFields = {
+  name?: string;
+  range_start: number;
+  range_end: number;
+  valid_until?: string;
+  color?: string;
+  entry_times?: string[];
+  note?: string;
 };
 
 export const fetchRanges = async () => {
@@ -90,25 +149,110 @@ export const fetchRanges = async () => {
   return res.data;
 };
 
-export const createRange = async (rangeStart: number, rangeEnd: number, createBands: boolean = true) => {
+export const createRange = async (fields: RangeFields) => {
   const res = await api.post("/ranges", {
-    range_start: rangeStart,
-    range_end: rangeEnd,
+    name: fields.name || undefined,
+    range_start: fields.range_start,
+    range_end: fields.range_end,
+    valid_until: fields.valid_until || undefined,
+    color: fields.color || undefined,
+    entry_times: fields.entry_times ?? [],
+    note: fields.note || undefined,
   });
-  const range = res.data;
-  if (createBands) {
-    for (let n = rangeStart; n <= rangeEnd; n++) {
-      try {
-        await api.post("/bands", { number: n, range_id: range.id });
-      } catch {
-        // Band-Nummer könnte bereits vergeben sein – überspringen
-      }
-    }
-  }
-  return range;
+  return res.data;
 };
 
-export const createPerson = async (name: string, email?: string) => {
-  const res = await api.post("/persons", { name, email: email || undefined });
+export const updateRange = async (rangeId: number, fields: RangeFields) => {
+  const res = await api.put(`/ranges/${rangeId}`, {
+    name: fields.name ?? undefined,
+    range_start: fields.range_start ?? undefined,
+    range_end: fields.range_end ?? undefined,
+    valid_until: fields.valid_until ?? undefined,
+    color: fields.color ?? undefined,
+    entry_times: fields.entry_times ?? undefined,
+    note: fields.note ?? undefined,
+  });
   return res.data;
+};
+
+export const deleteRange = async (rangeId: number) => {
+  await api.delete(`/ranges/${rangeId}`);
+};
+
+/** Create all missing bands of the range (server-side). */
+export const createBandsForRange = async (rangeId: number) => {
+  const res = await api.post(`/ranges/${rangeId}/bands`);
+  return res.data;
+};
+
+// ---- Persons ----------------------------------------------------------------
+export const fetchPersons = async () => {
+  const res = await api.get("/persons");
+  return res.data;
+};
+
+export const getPerson = async (personId: number) => {
+  const res = await api.get(`/persons/${personId}`);
+  return res.data;
+};
+
+export const createPerson = async (fields: Record<string, string | undefined>) => {
+  const res = await api.post("/persons", fields);
+  return res.data;
+};
+
+export const updatePerson = async (personId: number, fields: Record<string, string | undefined>) => {
+  const res = await api.put(`/persons/${personId}`, fields);
+  return res.data;
+};
+
+export const deletePerson = async (personId: number) => {
+  await api.delete(`/persons/${personId}`);
+};
+
+/** Bands currently linked to the person (issued or reserved). */
+export const personBands = async (personId: number) => {
+  const res = await api.get(`/persons/${personId}/bands`);
+  return res.data;
+};
+
+/** Audit trail of all actions involving the person (newest first). */
+export const personHistory = async (personId: number) => {
+  const res = await api.get(`/persons/${personId}/history`);
+  return res.data;
+};
+
+/** Issue an available band to the person (band action from the person view). */
+export const issueBandToPerson = async (personId: number, bandId: number) => {
+  const res = await api.post(`/persons/${personId}/issue`, { band_id: bandId });
+  return res.data;
+};
+
+// ---- Training groups ----------------------------------------------------------
+export const fetchGroups = async () => {
+  const res = await api.get("/groups");
+  return res.data;
+};
+
+export const createGroup = async (name: string) => {
+  const res = await api.post("/groups", { name });
+  return res.data;
+};
+
+export const updateGroup = async (groupId: number, name: string) => {
+  const res = await api.put(`/groups/${groupId}`, { name });
+  return res.data;
+};
+
+export const deleteGroup = async (groupId: number) => {
+  await api.delete(`/groups/${groupId}`);
+};
+
+export const addGroupMember = async (groupId: number, personId: number) => {
+  const res = await api.post(`/groups/${groupId}/members`, { person_id: personId });
+  return res.data;
+};
+
+export const removeGroupMember = async (groupId: number, personId: number) => {
+  await api.delete(`/groups/${groupId}/members/${personId}`);
 };
