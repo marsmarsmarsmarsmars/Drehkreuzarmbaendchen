@@ -1,35 +1,48 @@
 """Entry point for the FastAPI application.
 
-The file sets up the database engine, creates tables on first start, registers the
+The file sets up the database engine, creates tables on first start, applies
+additive migrations for pre-existing databases (``data.db``), registers the
 router with all endpoints and launches the background export worker.
 """
 
-import jwt
+import asyncio
+import csv
+import io
 import os
-from datetime import timedelta
+from datetime import date, datetime
 from typing import Generator
 
-from fastapi import Depends, FastAPI, HTTPException, status, File, UploadFile
-from fastapi.security import OAuth2PasswordRequestForm
+import jwt
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
-import asyncio
+from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import Session, sessionmaker
 
-from . import models, crud, auth, i18n, scheduler
+from . import auth, crud, i18n, models, scheduler
 from .models import (
-    Token,
-    UserCreate,
-    UserRead,
-    NumberRangeCreate,
-    NumberRangeRead,
     BandCreate,
     BandRead,
-    PersonCreate,
-    PersonRead,
     IssueCreate,
     IssueRead,
+    NumberRangeCreate,
+    NumberRangeRead,
+    NumberRangeUpdate,
+    PersonCreate,
+    PersonIssueCreate,
+    PersonRead,
+    PersonUpdate,
+    ReserveCreate,
+    SwapCreate,
+    Token,
+    TrainingGroupCreate,
+    TrainingGroupMemberCreate,
+    TrainingGroupMemberRead,
+    TrainingGroupRead,
+    UserCreate,
+    UserRead,
 )
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -41,6 +54,156 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # Create tables if they do not exist yet
 models.Base.metadata.create_all(bind=engine)
+
+
+# ---------------------------------------------------------------------------
+# Additive migration for pre-existing databases
+# ---------------------------------------------------------------------------
+
+def _apply_migration() -> None:
+    """Bring an old ``data.db`` up to the current schema, in place.
+
+    New columns are added with ``ALTER TABLE … ADD COLUMN`` (SQLite), new
+    tables (training groups) have already been created by
+    ``create_all`` above.  All steps are idempotent and never drop data.
+    """
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+
+    def columns(table: str) -> set:
+        try:
+            return {c["name"] for c in insp.get_columns(table)}
+        except Exception:
+            return set()
+
+    with engine.begin() as conn:
+        # ---- number_ranges -------------------------------------------------
+        if "number_ranges" in tables:
+            cols = columns("number_ranges")
+            for col, decl in (
+                ("name", "VARCHAR"),
+                ("color", "VARCHAR"),
+                ("entry_times", "TEXT"),
+                ("note", "TEXT"),
+            ):
+                if col not in cols:
+                    conn.execute(text(f"ALTER TABLE number_ranges ADD COLUMN {col} {decl}"))
+
+        # ---- persons --------------------------------------------------------
+        if "persons" in tables:
+            cols = columns("persons")
+            for col, decl in (
+                ("uid", "VARCHAR"),
+                ("surname", "VARCHAR"),
+                ("given_name", "VARCHAR"),
+                ("birthdate", "DATE"),
+                ("gender", "VARCHAR"),
+                ("user_account_id", "VARCHAR"),
+                ("username", "VARCHAR"),
+            ):
+                if col not in cols:
+                    conn.execute(text(f"ALTER TABLE persons ADD COLUMN {col} {decl}"))
+            if "uid" in columns("persons") and "uid_UNIQUE" not in {
+                i["name"] for i in insp.get_indexes("persons") if "uid" in (i.get("column_names") or [])
+            }:
+                # best effort: unique index for the VMS uid (import upsert key)
+                try:
+                    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_persons_uid ON persons (uid)"))
+                except Exception:
+                    pass
+            # backfill surname/given_name from the legacy `name` column
+            if "name" in columns("persons"):
+                rows = conn.execute(
+                    text(
+                        "SELECT id, name FROM persons "
+                        "WHERE (surname IS NULL OR surname = '') AND name IS NOT NULL AND name != ''"
+                    )
+                ).all()
+                for (pid, name) in rows:
+                    parts = (name or "").split()
+                    surname = parts[-1] if parts else (name or "").strip()
+                    given = " ".join(parts[:-1]) if len(parts) > 1 else None
+                    conn.execute(
+                        text("UPDATE persons SET surname = :s, given_name = :g WHERE id = :i"),
+                        {"s": surname, "g": given, "i": pid},
+                    )
+
+        # ---- bands ----------------------------------------------------------
+        if "bands" in tables:
+            cols = columns("bands")
+            if "status" not in cols:
+                conn.execute(
+                    text("ALTER TABLE bands ADD COLUMN status VARCHAR NOT NULL DEFAULT 'verfügbar'")
+                )
+            if "person_id" not in cols:
+                conn.execute(text("ALTER TABLE bands ADD COLUMN person_id INTEGER REFERENCES persons (id)"))
+            if "issued_date" not in cols:
+                conn.execute(text("ALTER TABLE bands ADD COLUMN issued_date DATETIME"))
+            if "returned_date" not in cols:
+                conn.execute(text("ALTER TABLE bands ADD COLUMN returned_date DATETIME"))
+            # backfill status/issued_date from the old issue log:
+            # a band whose last logged action was ISSUE is "ausgegeben" again;
+            # its person (if any) is matched best-effort by full name.
+            bands = conn.execute(
+                text(
+                    "SELECT b.id, "
+                    "(SELECT i.action FROM issues i WHERE i.band_id = b.id "
+                    "  ORDER BY i.timestamp DESC, i.id DESC LIMIT 1) AS last_action, "
+                    "(SELECT i.timestamp FROM issues i WHERE i.band_id = b.id "
+                    "  AND i.action = 'ISSUE' ORDER BY i.timestamp DESC, i.id DESC LIMIT 1) AS issued_ts, "
+                    "(SELECT i.person_name FROM issues i WHERE i.band_id = b.id "
+                    "  ORDER BY i.timestamp DESC, i.id DESC LIMIT 1) AS last_person "
+                    "FROM bands b"
+                )
+            ).all()
+            for (band_id, last_action, issued_ts, _last_person) in bands:
+                if last_action == "ISSUE":
+                    conn.execute(
+                        text(
+                            "UPDATE bands SET status = 'ausgegeben', issued_date = :ts "
+                            "WHERE id = :id AND status = 'verfügbar'"
+                        ),
+                        {"ts": issued_ts, "id": band_id},
+                    )
+                # anything else stays "verfügbar"
+            # second pass: link persons to issued bands by full name
+            issued = conn.execute(
+                text("SELECT id, status FROM bands WHERE status = 'ausgegeben' AND person_id IS NULL")
+            ).all()
+            persons = conn.execute(text("SELECT id, given_name, surname FROM persons")).all()
+            for (band_id, _status) in issued:
+                person_name = conn.execute(
+                    text(
+                        "SELECT person_name FROM issues WHERE band_id = :id AND action = 'ISSUE' "
+                        "ORDER BY timestamp DESC, id DESC LIMIT 1"
+                    ),
+                    {"id": band_id},
+                ).scalar()
+                if not person_name:
+                    continue
+                wanted = " ".join(person_name.split())
+                for (pid, given, surname) in persons:
+                    full = " ".join(p for p in (given, surname) if p)
+                    if full and full.lower() == wanted.lower():
+                        conn.execute(
+                            text("UPDATE bands SET person_id = :pid WHERE id = :id"),
+                            {"pid": pid, "id": band_id},
+                        )
+                        break
+
+        # ---- issues -----------------------------------------------------------
+        if "issues" in tables:
+            cols = columns("issues")
+            if "person_id" not in cols:
+                conn.execute(text("ALTER TABLE issues ADD COLUMN person_id INTEGER REFERENCES persons (id)"))
+
+        # ---- export_meta ----------------------------------------------------
+        if "export_meta" in tables:
+            if conn.execute(text("SELECT 1 FROM export_meta WHERE id = 1")).first() is None:
+                conn.execute(text("INSERT INTO export_meta (id, last_change) VALUES (1, NULL)"))
+
+
+_apply_migration()
 
 app = FastAPI(title="DLRG Drehkreuz‑Armbändchen API", version="0.1.0")
 
@@ -66,6 +229,11 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+def _require_admin(current_user: models.User) -> None:
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Diese Aktion ist nur für Admins erlaubt")
+
+
 # ---------------------------------------------------------------------------
 # Authentication endpoints
 # ---------------------------------------------------------------------------
@@ -87,9 +255,8 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
 # Helper – get current user from JWT
 # ---------------------------------------------------------------------------
 
-from fastapi.security import OAuth2PasswordBearer
-
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login", auto_error=False)
+
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> models.User:
     try:
@@ -105,34 +272,34 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     return user
 
 
+# ---------------------------------------------------------------------------
+# User management
+# ---------------------------------------------------------------------------
+
 @app.get("/api/users", response_model=list[UserRead])
 def list_users(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Benutzer auflisten")
+    _require_admin(current_user)
     return crud.get_all_users(db)
+
 
 @app.get("/api/users/{user_id}", response_model=UserRead)
 def get_user_endpoint(user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Benutzer ansehen")
+    _require_admin(current_user)
     return crud.get_user(db, user_id)
+
 
 @app.put("/api/users/{user_id}", response_model=UserRead)
 def update_user_endpoint(user_id: int, user: UserCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Benutzer ändern")
+    _require_admin(current_user)
     return crud.update_user(db, user_id, username=user.username, password=user.password, role=user.role)
+
 
 @app.delete("/api/users/{user_id}")
 def delete_user_endpoint(user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Benutzer löschen")
+    _require_admin(current_user)
     crud.delete_user(db, user_id)
     return {"detail": "Benutzer gelöscht"}
 
-# ---------------------------------------------------------------------------
-# User management (only admin can create users for now)
-# ---------------------------------------------------------------------------
 
 @app.post("/api/users", response_model=UserRead)
 def create_user(user: UserCreate, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
@@ -147,8 +314,7 @@ def create_user(user: UserCreate, db: Session = Depends(get_db), token: str = De
         current_user = get_current_user(token, db)
     except HTTPException:
         raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Benutzer anlegen")
+    _require_admin(current_user)
     created = crud.create_user(db, username=user.username, password=user.password, role=user.role)
     return created
 
@@ -159,9 +325,17 @@ def create_user(user: UserCreate, db: Session = Depends(get_db), token: str = De
 
 @app.post("/api/ranges", response_model=NumberRangeRead)
 def create_range(range_in: NumberRangeCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Nummernkreise anlegen")
-    nr = crud.create_number_range(db, range_in.range_start, range_in.range_end, range_in.valid_until)
+    _require_admin(current_user)
+    nr = crud.create_number_range(
+        db,
+        range_in.range_start,
+        range_in.range_end,
+        name=range_in.name,
+        valid_until=range_in.valid_until,
+        color=range_in.color,
+        entry_times=range_in.entry_times,
+        note=range_in.note,
+    )
     return nr
 
 
@@ -170,63 +344,92 @@ def list_ranges(db: Session = Depends(get_db), current_user: models.User = Depen
     return crud.get_all_number_ranges(db)
 
 
+@app.get("/api/ranges/{range_id}", response_model=NumberRangeRead)
+def get_range(range_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.get_number_range(db, range_id)
+
+
+@app.put("/api/ranges/{range_id}", response_model=NumberRangeRead)
+def update_range(range_id: int, payload: NumberRangeUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    return crud.update_number_range(
+        db,
+        range_id,
+        name=payload.name,
+        range_start=payload.range_start,
+        range_end=payload.range_end,
+        valid_until=payload.valid_until,
+        color=payload.color,
+        entry_times=payload.entry_times,
+        note=payload.note,
+    )
+
+
+@app.delete("/api/ranges/{range_id}")
+def delete_range(range_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    crud.delete_number_range(db, range_id)
+    return {"detail": "Nummernkreis gelöscht"}
+
+
+@app.post("/api/ranges/{range_id}/bands")
+def create_bands_for_range(range_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Create all bands of the range that do not exist yet (server-side)."""
+    _require_admin(current_user)
+    created = crud.create_bands_for_range(db, range_id)
+    nr = crud.get_number_range(db, range_id)
+    total = crud.get_all_bands(db)
+    return {
+        "detail": f"{created} Bänder angelegt",
+        "created": created,
+        "range_start": nr.range_start,
+        "range_end": nr.range_end,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Band endpoints
 # ---------------------------------------------------------------------------
 
-@app.post("/api/bands", response_model=BandRead)
-def create_band(band_in: BandCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Bänder anlegen")
-    band = crud.create_band(db, band_in.number, band_in.range_id)
-    # enrich with status fields for the client
+def _band_read(band: models.Band) -> BandRead:
     return BandRead(
         id=band.id,
         number=band.number,
         range_id=band.range_id,
-        issued=False,
-        person_name=None,
+        status=band.status,
+        person_id=band.person_id,
+        person_name=band.person.full_name if band.person else None,
+        issued=band.status == "ausgegeben",
+        issued_date=band.issued_date,
+        returned_date=band.returned_date,
     )
+
+
+@app.post("/api/bands", response_model=BandRead)
+def create_band(band_in: BandCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    band = crud.create_band(db, band_in.number, band_in.range_id)
+    return _band_read(band)
 
 
 @app.get("/api/bands", response_model=list[BandRead])
 def list_bands(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    result = []
-    for band in crud.get_all_bands(db):
-        last = crud._last_issue(db, band.id)
-        issued = bool(last and last.action == "ISSUE")
-        issued_date = None
-        returned_date = None
-        if last is not None:
-            if last.action == "ISSUE":
-                issued_date = last.timestamp
-            else:
-                returned_date = last.timestamp
-                prev = (
-                    db.query(models.Issue)
-                    .filter(models.Issue.band_id == band.id, models.Issue.action == "ISSUE")
-                    .order_by(models.Issue.timestamp.desc())
-                    .first()
-                )
-                if prev is not None:
-                    issued_date = prev.timestamp
-        result.append(
-            BandRead(
-                id=band.id,
-                number=band.number,
-                range_id=band.range_id,
-                issued=issued,
-                person_name=last.person_name if issued else None,
-                issued_date=issued_date,
-                returned_date=returned_date,
-            )
-        )
-    return result
+    return [_band_read(band) for band in crud.get_all_bands(db)]
+
+
+@app.get("/api/bands/{band_id}", response_model=BandRead)
+def get_band(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return _band_read(crud.get_band(db, band_id))
 
 
 @app.post("/api/bands/{band_id}/issue", response_model=IssueRead)
 def issue_band(band_id: int, payload: IssueCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    issue = crud.issue_band(db, band_id, current_user.id, payload.person_name)
+    person = None
+    person_name = payload.person_name
+    if payload.person_id is not None:
+        person = crud.get_person(db, payload.person_id)
+        person_name = person.full_name
+    issue = crud.issue_band(db, band_id, current_user.id, person=person, person_name=person_name)
     return issue
 
 
@@ -236,18 +439,71 @@ def return_band(band_id: int, db: Session = Depends(get_db), current_user: model
     return ret
 
 
+@app.post("/api/bands/{band_id}/reserve", response_model=IssueRead)
+def reserve_band_endpoint(band_id: int, payload: ReserveCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    person = crud.get_person(db, payload.person_id)
+    return crud.reserve_band(db, band_id, current_user.id, person)
+
+
+@app.post("/api/bands/{band_id}/cancel-reserve", response_model=IssueRead)
+def cancel_reserve_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.cancel_reserve(db, band_id, current_user.id)
+
+
+@app.post("/api/bands/{band_id}/loss", response_model=IssueRead)
+def loss_band_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.lose_band(db, band_id, current_user.id)
+
+
+@app.post("/api/bands/{band_id}/restore", response_model=IssueRead)
+def restore_band_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.restore_band(db, band_id, current_user.id)
+
+
+@app.post("/api/bands/{band_id}/swap")
+def swap_band_endpoint(band_id: int, payload: SwapCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.swap_bands(db, band_id, payload.target_band_id, current_user.id)
+
+
+@app.get("/api/bands/{band_id}/history")
+def band_history_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.get_band_history(db, band_id)
+
+
+# ---------------------------------------------------------------------------
+# Export endpoints
+# ---------------------------------------------------------------------------
+
+EXPORT_CSV_HEADER = [
+    "band_number",
+    "status",
+    "issued",
+    "person_name",
+    "person_birthdate",
+    "person_gender",
+    "issued_date",
+    "returned_date",
+]
 
 
 @app.get("/api/export")
 def export_endpoint(format: str = "json", db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    from fastapi.responses import JSONResponse, PlainTextResponse
     data = crud.generate_export_data(db)
     if format == "csv":
-        lines = ["band_number;issued;person_name"]
+        lines = [";".join(EXPORT_CSV_HEADER)]
         for row in data:
             issued = "true" if row["issued"] else "false"
             person = (row["person_name"] or "").replace(";", ",")
-            lines.append(f"{row['band_number']};{issued};{person}")
+            lines.append(
+                f"{row['band_number']};"
+                f"{row['status']};"
+                f"{issued};"
+                f"{person};"
+                f"{row['person_birthdate']};"
+                f"{row['person_gender']};"
+                f"{row['issued_date']};"
+                f"{row['returned_date']}"
+            )
         return PlainTextResponse(
             "\n".join(lines),
             media_type="text/csv; charset=utf-8",
@@ -261,7 +517,6 @@ def first_setup_endpoint(db: Session = Depends(get_db)):
     # Returns true when no users exist (first setup needed)
     has_user = db.query(models.User).first() is not None
     return {"first_setup": not has_user}
-
 
 
 # ---------------------------------------------------------------------------
@@ -282,59 +537,280 @@ def start_background_tasks():
 
 @app.get("/api/persons", response_model=list[PersonRead])
 def list_persons(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen sehen")
+    # Every logged-in user may read the person list (needed for issue dialog);
+    # changes are admin-only.
     return crud.get_all_persons(db)
 
-@app.post("/api/persons", response_model=PersonRead)
-def create_person_endpoint(person: PersonCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen anlegen")
-    return crud.create_person(db, name=person.name, email=person.email)
-
-@app.put("/api/persons/{person_id}", response_model=PersonRead)
-def update_person_endpoint(person_id: int, person: PersonCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen ändern")
-    return crud.update_person(db, person_id, name=person.name, email=person.email)
-
-@app.delete("/api/persons/{person_id}")
-def delete_person_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen löschen")
-    crud.delete_person(db, person_id)
-    return {"detail": "Person gelöscht"}
 
 @app.get("/api/persons/{person_id}", response_model=PersonRead)
 def get_person_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen sehen")
     return crud.get_person(db, person_id)
+
+
+@app.post("/api/persons", response_model=PersonRead)
+def create_person_endpoint(person: PersonCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    return crud.create_person(
+        db,
+        surname=person.surname,
+        given_name=person.given_name,
+        uid=person.uid,
+        birthdate=person.birthdate,
+        gender=person.gender,
+        user_account_id=person.user_account_id,
+        username=person.username,
+        email=person.email,
+    )
+
+
+@app.put("/api/persons/{person_id}", response_model=PersonRead)
+def update_person_endpoint(person_id: int, person: PersonUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    return crud.update_person(
+        db,
+        person_id,
+        surname=person.surname,
+        given_name=person.given_name,
+        uid=person.uid,
+        birthdate=person.birthdate,
+        gender=person.gender,
+        user_account_id=person.user_account_id,
+        username=person.username,
+        email=person.email,
+    )
+
+
+@app.delete("/api/persons/{person_id}")
+def delete_person_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    crud.delete_person(db, person_id)
+    return {"detail": "Person gelöscht"}
+
+
+@app.get("/api/persons/{person_id}/bands")
+def person_bands_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return [
+        {
+            "id": b.id,
+            "number": b.number,
+            "status": b.status,
+            "issued_date": b.issued_date,
+        }
+        for b in crud.get_person_bands(db, person_id)
+    ]
+
+
+@app.get("/api/persons/{person_id}/history")
+def person_history_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.get_person_history(db, person_id)
+
+
+@app.post("/api/persons/{person_id}/issue", response_model=IssueRead)
+def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Issue an available band to this person (band actions from the person view)."""
+    person = crud.get_person(db, person_id)
+    band = crud.get_band(db, payload.band_id)
+    # make sure the selected band really is free
+    if band.status not in (models.BAND_STATUSES[0],):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Band {band.number} ist nicht verfügbar (Status: {band.status})",
+        )
+    issue = crud.issue_band(db, band.id, current_user.id, person=person)
+    return issue
+
+
+# ---------------------------------------------------------------------------
+# Training group endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/groups", response_model=list[TrainingGroupRead])
+def list_groups(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    groups = crud.get_all_training_groups(db)
+    return [
+        TrainingGroupRead(
+            id=group.id,
+            name=group.name,
+            members=[
+                {"person_id": m.person_id, "person_name": m.person.full_name if m.person else None}
+                for m in group.members
+            ],
+        )
+        for group in groups
+    ]
+
+
+@app.post("/api/groups", response_model=TrainingGroupRead)
+def create_group(group: TrainingGroupCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    created = crud.create_training_group(db, group.name)
+    return TrainingGroupRead(id=created.id, name=created.name, members=[])
+
+
+@app.get("/api/groups/{group_id}", response_model=TrainingGroupRead)
+def get_group(group_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    group = crud.get_training_group(db, group_id)
+    return TrainingGroupRead(
+        id=group.id,
+        name=group.name,
+        members=[
+            {"person_id": m.person_id, "person_name": m.person.full_name if m.person else None}
+            for m in group.members
+        ],
+    )
+
+
+@app.put("/api/groups/{group_id}", response_model=TrainingGroupRead)
+def update_group(group_id: int, group: TrainingGroupCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    updated = crud.update_training_group(db, group_id, group.name)
+    return TrainingGroupRead(id=updated.id, name=updated.name, members=[])
+
+
+@app.delete("/api/groups/{group_id}")
+def delete_group(group_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    crud.delete_training_group(db, group_id)
+    return {"detail": "Trainingsgruppe gelöscht"}
+
+
+@app.post("/api/groups/{group_id}/members", response_model=TrainingGroupMemberRead)
+def add_group_member(group_id: int, payload: TrainingGroupMemberCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    member = crud.add_group_member(db, group_id, payload.person_id)
+    person = crud.get_person(db, member.person_id)
+    return TrainingGroupMemberRead(person_id=person.id, person_name=person.full_name)
+
+
+@app.delete("/api/groups/{group_id}/members/{person_id}")
+def remove_group_member(group_id: int, person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_admin(current_user)
+    crud.remove_group_member(db, group_id, person_id)
+    return {"detail": "Mitglied entfernt"}
+
+
+# ---------------------------------------------------------------------------
+# Person import (CSV)
+# ---------------------------------------------------------------------------
+
+# Recognized column names (German, lower-cased, trimmed) → Person fields.
+# Legacy DLRG column names are kept as import keys.
+CSV_COLUMN_MAP = {
+    "personen-id-vms": "uid",
+    "personen-id": "uid",
+    "dlrg-manager-id": "uid",
+    "vorname": "given_name",
+    "nachname": "surname",
+    "name": "surname",  # legacy single-column name
+    "geb.-datum": "birthdate",
+    "geburtsdatum": "birthdate",
+    "birthdate": "birthdate",
+    "geschlecht": "gender",
+    "gender": "gender",
+    "user-account-id": "user_account_id",
+    "dlrg-account-id": "user_account_id",
+    "username": "username",
+    "dlrg-account": "username",
+    "email": "email",
+    "e-mail": "email",
+}
+
+
+def _parse_german_date(value: str) -> date | None:
+    """Parse ``YYYY-MM-DD`` or ``TT.MM.JJJJ`` date strings."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 @app.post("/api/persons/import")
 def import_persons(file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Nur Admins dürfen Personen importieren")
-    import csv
-    import io
+    _require_admin(current_user)
     try:
         content = file.file.read().decode("utf-8-sig")
-        first_line = content.splitlines()[0] if content else ""
+    except UnicodeDecodeError:
+        try:
+            content = file.file.read().decode("latin-1")
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Datei konnte nicht gelesen werden: {e}")
+    if not content.strip():
+        raise HTTPException(status_code=400, detail="Datei ist leer")
+    try:
+        first_line = content.splitlines()[0]
         delimiter = ";" if first_line.count(";") >= max(1, first_line.count(",")) else ","
-        reader = csv.reader(io.StringIO(content), delimiter=delimiter)
-        count = 0
+        reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
+        if not reader.fieldnames:
+            raise HTTPException(status_code=400, detail="CSV ohne Kopfzeile")
+        header_map = {}
+        for raw in reader.fieldnames:
+            key = (raw or "").strip().lower()
+            if key in CSV_COLUMN_MAP:
+                header_map[raw.strip()] = CSV_COLUMN_MAP[key]
+        if "surname" not in header_map.values():
+            raise HTTPException(
+                status_code=400,
+                detail="Ungültiges CSV-Format: Spalte „Nachname“ (oder „Name“) fehlt",
+            )
+        created = 0
+        updated = 0
         for row in reader:
-            if row and row[0].strip().lower() in ("name", "name;email", "name,email"):
-                continue  # Kopfzeile überspringen
-            name = row[0].strip() if row else ""
-            email = row[1].strip() if len(row) > 1 else None
-            if name:
-                crud.create_person(db, name=name, email=email or None)
-                count += 1
-        return {"detail": f"{count} Personen importiert"}
+            fields = {}
+            for col, field in header_map.items():
+                value = (row.get(col) or "").strip()
+                fields[field] = value or None
+            if fields.get("surname") is None:
+                continue
+            # legacy "name" column: last token = surname, rest = given names
+            if "name" in reader.fieldnames and "nachname" not in [
+                (f or "").strip().lower() for f in reader.fieldnames
+            ]:
+                raw_name = fields["surname"] or ""
+                parts = raw_name.split()
+                fields["surname"] = parts[-1] if parts else raw_name
+                fields["given_name"] = " ".join(parts[:-1]) if len(parts) > 1 else fields.get("given_name")
+            if fields.get("birthdate"):
+                fields["birthdate"] = _parse_german_date(fields["birthdate"]) or None
+            uid = fields.get("uid")
+            if uid:
+                existing = crud.get_person_by_uid(db, uid)
+                if existing:
+                    crud.update_person(
+                        db,
+                        existing.id,
+                        surname=fields.get("surname"),
+                        given_name=fields.get("given_name"),
+                        birthdate=fields.get("birthdate"),
+                        gender=fields.get("gender"),
+                        user_account_id=fields.get("user_account_id"),
+                        username=fields.get("username"),
+                        email=fields.get("email"),
+                    )
+                    updated += 1
+                    continue
+            crud.create_person(
+                db,
+                surname=fields.get("surname") or "",
+                given_name=fields.get("given_name"),
+                uid=uid,
+                birthdate=fields.get("birthdate"),
+                gender=fields.get("gender"),
+                user_account_id=fields.get("user_account_id"),
+                username=fields.get("username"),
+                email=fields.get("email"),
+            )
+            created += 1
+        return {"detail": f"{created} Personen angelegt, {updated} aktualisiert"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 # Existing endpoints ...
 if os.path.isdir(dist_dir):

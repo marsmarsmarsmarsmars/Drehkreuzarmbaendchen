@@ -1,7 +1,7 @@
 """CRUD helper functions used by the FastAPI routes.
 
-All functions receive a SQLAlchemy ``Session`` object.  They raise ``HTTPException``
-with German error messages when a business rule is violated.
+All functions receive a SQLAlchemy ``Session`` object.  They raise
+``HTTPException`` with German error messages when a business rule is violated.
 """
 
 from datetime import date, datetime
@@ -11,6 +11,11 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from . import models, auth
+
+BAND_AVAILABLE = "verfügbar"
+BAND_RESERVED = "reserviert"
+BAND_ISSUED = "ausgegeben"
+BAND_LOST = "verlust"
 
 
 # ---------------------------------------------------------------------------
@@ -42,6 +47,7 @@ def get_user(db: Session, user_id: int) -> models.User:
         raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
     return user
 
+
 def update_user(db: Session, user_id: int, username: Optional[str] = None, password: Optional[str] = None, role: Optional[str] = None) -> models.User:
     user = get_user(db, user_id)
     if username:
@@ -54,11 +60,11 @@ def update_user(db: Session, user_id: int, username: Optional[str] = None, passw
     db.refresh(user)
     return user
 
+
 def delete_user(db: Session, user_id: int) -> None:
     user = get_user(db, user_id)
     db.delete(user)
     db.commit()
-
 
 
 def authenticate_user(db: Session, username: str, password: str) -> Optional[models.User]:
@@ -74,11 +80,25 @@ def authenticate_user(db: Session, username: str, password: str) -> Optional[mod
 # Number ranges
 # ---------------------------------------------------------------------------
 
-def create_number_range(db: Session, start: int, end: int, valid_until: Optional[datetime] = None) -> models.NumberRange:
+def create_number_range(
+    db: Session,
+    start: int,
+    end: int,
+    name: Optional[str] = None,
+    valid_until: Optional[date] = None,
+    color: Optional[str] = None,
+    entry_times: Optional[List[str]] = None,
+    note: Optional[str] = None,
+) -> models.NumberRange:
+    import json
     nr = models.NumberRange(
+        name=name,
         range_start=start,
         range_end=end,
         valid_until=valid_until or date(9999, 12, 31),
+        color=color,
+        entry_times=json.dumps(entry_times or [], ensure_ascii=False),
+        note=note,
     )
     db.add(nr)
     db.commit()
@@ -90,6 +110,57 @@ def get_all_number_ranges(db: Session) -> List[models.NumberRange]:
     return db.query(models.NumberRange).all()
 
 
+def get_number_range(db: Session, range_id: int) -> models.NumberRange:
+    nr = db.query(models.NumberRange).filter(models.NumberRange.id == range_id).first()
+    if not nr:
+        raise HTTPException(status_code=404, detail="Nummernkreis nicht gefunden")
+    return nr
+
+
+def update_number_range(
+    db: Session,
+    range_id: int,
+    name: Optional[str] = None,
+    range_start: Optional[int] = None,
+    range_end: Optional[int] = None,
+    valid_until: Optional[date] = None,
+    color: Optional[str] = None,
+    entry_times: Optional[List[str]] = None,
+    note: Optional[str] = None,
+) -> models.NumberRange:
+    import json
+    nr = get_number_range(db, range_id)
+    if name is not None:
+        nr.name = name
+    if range_start is not None:
+        nr.range_start = range_start
+    if range_end is not None:
+        nr.range_end = range_end
+    if valid_until is not None:
+        nr.valid_until = valid_until
+    if color is not None:
+        nr.color = color
+    if entry_times is not None:
+        nr.entry_times = json.dumps(entry_times, ensure_ascii=False)
+    if note is not None:
+        nr.note = note
+    db.commit()
+    db.refresh(nr)
+    return nr
+
+
+def delete_number_range(db: Session, range_id: int) -> None:
+    nr = get_number_range(db, range_id)
+    has_bands = db.query(models.Band).filter(models.Band.range_id == nr.id).first()
+    if has_bands:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nummernkreis enthält Bänder und kann nicht gelöscht werden",
+        )
+    db.delete(nr)
+    db.commit()
+
+
 # ---------------------------------------------------------------------------
 # Bands
 # ---------------------------------------------------------------------------
@@ -98,21 +169,51 @@ def create_band(db: Session, number: int, range_id: int) -> models.Band:
     if db.query(models.Band).filter(models.Band.number == number).first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Band‑Nummer bereits vergeben",
+            detail="Bandnummer bereits vergeben",
         )
-    band = models.Band(number=number, range_id=range_id)
+    get_number_range(db, range_id)  # 404, if the range does not exist
+    band = models.Band(number=number, range_id=range_id, status=BAND_AVAILABLE)
     db.add(band)
     db.commit()
     db.refresh(band)
     return band
 
 
+def create_bands_for_range(db: Session, range_id: int) -> int:
+    """Create all bands ``range_start … range_end`` that do not exist yet.
+
+    Returns the number of created bands (existing numbers are skipped).
+    """
+    nr = get_number_range(db, range_id)
+    existing = {
+        b.number
+        for (b,) in db.query(models.Band.number)
+        .filter(models.Band.number >= nr.range_start, models.Band.number <= nr.range_end)
+        .all()
+    }
+    created = 0
+    for number in range(nr.range_start, nr.range_end + 1):
+        if number in existing:
+            continue
+        db.add(models.Band(number=number, range_id=nr.id, status=BAND_AVAILABLE))
+        created += 1
+    db.commit()
+    return created
+
+
 def get_all_bands(db: Session) -> List[models.Band]:
-    return db.query(models.Band).all()
+    return db.query(models.Band).order_by(models.Band.number).all()
 
 
 def get_band(db: Session, band_id: int) -> models.Band:
     band = db.query(models.Band).filter(models.Band.id == band_id).first()
+    if not band:
+        raise HTTPException(status_code=404, detail="Band nicht gefunden")
+    return band
+
+
+def get_band_by_number(db: Session, number: int) -> models.Band:
+    band = db.query(models.Band).filter(models.Band.number == number).first()
     if not band:
         raise HTTPException(status_code=404, detail="Band nicht gefunden")
     return band
@@ -127,24 +228,72 @@ def _last_issue(db: Session, band_id: int) -> Optional[models.Issue]:
     )
 
 
-def issue_band(db: Session, band_id: int, user_id: int, person_name: str) -> models.Issue:
-    band = get_band(db, band_id)
-    last = _last_issue(db, band_id)
-    if last and last.action == "ISSUE":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Band ist bereits ausgegeben",
-        )
+def _log(
+    db: Session,
+    band: models.Band,
+    user_id: int,
+    action: str,
+    person: Optional[models.Person] = None,
+    person_name: Optional[str] = None,
+) -> models.Issue:
+    """Create an audit entry and touch the export meta timestamp."""
     issue = models.Issue(
         band_id=band.id,
         user_id=user_id,
-        action="ISSUE",
-        person_name=person_name,
+        action=action,
+        person_name=person_name if person_name is not None else (person.full_name if person else ""),
+        person_id=person.id if person else None,
         timestamp=datetime.utcnow(),
     )
     db.add(issue)
-    # update export meta
     _touch_export_meta(db)
+    return issue
+
+
+def band_read(db: Session, band: models.Band) -> models.Band:
+    return band
+
+
+def _resolve_person_by_name(db: Session, name: str) -> models.Person:
+    """Find a person by full name (case-insensitive, trimmed).
+
+    If no person matches, a new person record is created that uses the
+    given string as surname — this keeps free-text issues traceable and
+    makes name lookups (Tauschen, Personen-Historie) possible.
+    """
+    target = " ".join((name or "").split())
+    for p in db.query(models.Person).all():
+        if p.full_name.strip().lower() == target.lower():
+            return p
+    person = models.Person(surname=target)
+    db.add(person)
+    db.commit()
+    db.refresh(person)
+    return person
+
+
+def issue_band(
+    db: Session,
+    band_id: int,
+    user_id: int,
+    person: Optional[models.Person] = None,
+    person_name: Optional[str] = None,
+) -> models.Issue:
+    band = get_band(db, band_id)
+    if band.status != BAND_AVAILABLE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Band ist nicht verfügbar (Status: {band.status})",
+        )
+    if person is None and person_name:
+        person = _resolve_person_by_name(db, person_name)
+    if person is None:
+        raise HTTPException(status_code=400, detail="Person ist erforderlich")
+    issue = _log(db, band, user_id, "ISSUE", person=person, person_name=person_name)
+    band.status = BAND_ISSUED
+    band.person_id = person.id
+    band.issued_date = issue.timestamp
+    band.returned_date = None
     db.commit()
     db.refresh(issue)
     return issue
@@ -152,35 +301,282 @@ def issue_band(db: Session, band_id: int, user_id: int, person_name: str) -> mod
 
 def return_band(db: Session, band_id: int, user_id: int) -> models.Issue:
     band = get_band(db, band_id)
-    last = _last_issue(db, band_id)
-    if not last or last.action != "ISSUE":
+    if band.status != BAND_ISSUED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Band ist nicht ausgegeben",
         )
-    ret = models.Issue(
-        band_id=band.id,
-        user_id=user_id,
-        action="RETURN",
-        person_name=last.person_name,  # keep same person for audit trail
-        timestamp=datetime.utcnow(),
-    )
-    db.add(ret)
-    _touch_export_meta(db)
+    person = _person_of_band(db, band)
+    ret = _log(db, band, user_id, "RETURN", person=person)
+    band.status = BAND_AVAILABLE
+    band.person_id = None
+    band.returned_date = ret.timestamp
     db.commit()
     db.refresh(ret)
     return ret
 
 
-def create_person(db: Session, name: str, email: Optional[str] = None) -> models.Person:
-    person = models.Person(name=name, email=email)
+def reserve_band(
+    db: Session, band_id: int, user_id: int, person: models.Person
+) -> models.Issue:
+    band = get_band(db, band_id)
+    if band.status != BAND_AVAILABLE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Band ist nicht verfügbar (Status: {band.status})",
+        )
+    issue = _log(db, band, user_id, "RESERVE", person=person)
+    band.status = BAND_RESERVED
+    band.person_id = person.id
+    db.commit()
+    db.refresh(issue)
+    return issue
+
+
+def cancel_reserve(db: Session, band_id: int, user_id: int) -> models.Issue:
+    band = get_band(db, band_id)
+    if band.status != BAND_RESERVED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Band ist nicht reserviert",
+        )
+    person = _person_of_band(db, band)
+    issue = _log(db, band, user_id, "CANCEL_RESERVE", person=person)
+    band.status = BAND_AVAILABLE
+    band.person_id = None
+    db.commit()
+    db.refresh(issue)
+    return issue
+
+
+def lose_band(db: Session, band_id: int, user_id: int) -> models.Issue:
+    """Mark an issued band as lost (Verlust)."""
+    band = get_band(db, band_id)
+    if band.status != BAND_ISSUED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nur ausgegebene Bänder können als verloren markiert werden",
+        )
+    person = _person_of_band(db, band)
+    issue = _log(db, band, user_id, "LOSS", person=person)
+    band.status = BAND_LOST
+    db.commit()
+    db.refresh(issue)
+    return issue
+
+
+def restore_band(db: Session, band_id: int, user_id: int) -> models.Issue:
+    """Restore a band that was marked as lost.
+
+    If the band was issued to a person when it was lost, it goes back to
+    ``ausgegeben`` for the same person; otherwise it becomes available.
+    """
+    band = get_band(db, band_id)
+    if band.status != BAND_LOST:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Band ist nicht als verloren markiert",
+        )
+    person = _person_of_band(db, band)
+    issue = _log(db, band, user_id, "RESTORE", person=person)
+    if person and band.issued_date is not None:
+        band.status = BAND_ISSUED
+    else:
+        band.status = BAND_AVAILABLE
+        band.person_id = None
+    db.commit()
+    db.refresh(issue)
+    return issue
+
+
+def swap_bands(
+    db: Session,
+    band_id: int,
+    target_band_id: int,
+    user_id: int,
+) -> dict:
+    """Swap two bands of the same person (e.g. 50 → 811).
+
+    The first band must be issued to a person; the target band must be
+    available.  Result: the target band is issued to the same person, the
+    first band becomes available again.
+    """
+    if band_id == target_band_id:
+        raise HTTPException(status_code=400, detail="Zwei verschiedene Bänder erforderlich")
+    band = get_band(db, band_id)
+    target = get_band(db, target_band_id)
+    if band.status != BAND_ISSUED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Band ist nicht ausgegeben – Tausch nicht möglich",
+        )
+    if target.status != BAND_AVAILABLE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ziel-Band ist nicht verfügbar (Status: %s)" % target.status,
+        )
+    person = _person_of_band(db, band)
+    if person is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Band ist nicht einer Person zugeordnet – Tausch nicht möglich",
+        )
+    out = _log(db, band, user_id, "SWAP_OUT", person=person)
+    band.status = BAND_AVAILABLE
+    band.person_id = None
+    band.returned_date = out.timestamp
+    new_issue = _log(db, target, user_id, "SWAP_IN", person=person)
+    target.status = BAND_ISSUED
+    target.person_id = person.id
+    target.issued_date = new_issue.timestamp
+    target.returned_date = None
+    db.commit()
+    return {"band_id": band.id, "target_band_id": target.id, "person_id": person.id}
+
+
+def _person_of_band(db: Session, band: models.Band) -> Optional[models.Person]:
+    if band.person_id is None:
+        return None
+    return db.get(models.Person, band.person_id)
+
+
+# ---------------------------------------------------------------------------
+# History
+# ---------------------------------------------------------------------------
+
+def get_band_history(db: Session, band_id: int) -> List[dict]:
+    """Return the audit trail of a band (newest first)."""
+    get_band(db, band_id)
+    issues = (
+        db.query(models.Issue)
+        .filter(models.Issue.band_id == band_id)
+        .order_by(models.Issue.timestamp.desc(), models.Issue.id.desc())
+        .all()
+    )
+    return [_issue_dict(i) for i in issues]
+
+
+def get_person_history(db: Session, person_id: int) -> List[dict]:
+    """Return all audit entries where the person was involved."""
+    get_person(db, person_id)
+    issues = (
+        db.query(models.Issue)
+        .filter(models.Issue.person_id == person_id)
+        .order_by(models.Issue.timestamp.desc(), models.Issue.id.desc())
+        .all()
+    )
+    return [_issue_dict(i) for i in issues]
+
+
+def _issue_dict(issue: models.Issue) -> dict:
+    return {
+        "id": issue.id,
+        "band_id": issue.band_id,
+        "band_number": issue.band.number if issue.band else None,
+        "user_id": issue.user_id,
+        "username": issue.user.username if issue.user else None,
+        "action": issue.action,
+        "person_id": issue.person_id,
+        "person_name": issue.person_name,
+        "timestamp": issue.timestamp,
+    }
+
+
+def get_person_bands(db: Session, person_id: int) -> List[models.Band]:
+    """Bands currently linked to the person (issued or reserved)."""
+    get_person(db, person_id)
+    return (
+        db.query(models.Band)
+        .filter(
+            models.Band.person_id == person_id,
+            models.Band.status.in_([BAND_ISSUED, BAND_RESERVED]),
+        )
+        .order_by(models.Band.number)
+        .all()
+    )
+
+
+# ---------------------------------------------------------------------------
+# Persons
+# ---------------------------------------------------------------------------
+
+def create_person(
+    db: Session,
+    surname: str,
+    given_name: Optional[str] = None,
+    uid: Optional[str] = None,
+    birthdate: Optional[date] = None,
+    gender: Optional[str] = None,
+    user_account_id: Optional[str] = None,
+    username: Optional[str] = None,
+    email: Optional[str] = None,
+) -> models.Person:
+    person = models.Person(
+        surname=surname,
+        given_name=given_name,
+        uid=uid,
+        birthdate=birthdate,
+        gender=gender,
+        user_account_id=user_account_id,
+        username=username,
+        email=email,
+    )
     db.add(person)
     db.commit()
     db.refresh(person)
     return person
 
+
+def upsert_person(
+    db: Session,
+    surname: str,
+    given_name: Optional[str] = None,
+    uid: Optional[str] = None,
+    birthdate: Optional[date] = None,
+    gender: Optional[str] = None,
+    user_account_id: Optional[str] = None,
+    username: Optional[str] = None,
+    email: Optional[str] = None,
+) -> "tuple[models.Person, bool]":
+    """Create a person, or update the existing one when ``uid`` matches."""
+    existing = None
+    if uid:
+        existing = db.query(models.Person).filter(models.Person.uid == uid).first()
+    if existing:
+        person = existing
+        person.surname = surname
+        if given_name is not None:
+            person.given_name = given_name
+        if birthdate is not None:
+            person.birthdate = birthdate
+        if gender is not None:
+            person.gender = gender
+        if user_account_id is not None:
+            person.user_account_id = user_account_id
+        if username is not None:
+            person.username = username
+        if email is not None:
+            person.email = email
+        db.commit()
+        db.refresh(person)
+        return person, False
+    person = create_person(
+        db,
+        surname=surname,
+        given_name=given_name,
+        uid=uid,
+        birthdate=birthdate,
+        gender=gender,
+        user_account_id=user_account_id,
+        username=username,
+        email=email,
+    )
+    return person, True
+
+
 def get_all_persons(db: Session) -> List[models.Person]:
-    return db.query(models.Person).all()
+    return db.query(models.Person).order_by(models.Person.surname, models.Person.given_name).all()
+
 
 def get_person(db: Session, person_id: int) -> models.Person:
     person = db.query(models.Person).filter(models.Person.id == person_id).first()
@@ -188,20 +584,63 @@ def get_person(db: Session, person_id: int) -> models.Person:
         raise HTTPException(status_code=404, detail="Person nicht gefunden")
     return person
 
-def update_person(db: Session, person_id: int, name: Optional[str] = None, email: Optional[str] = None) -> models.Person:
+
+def get_person_by_uid(db: Session, uid: str) -> Optional[models.Person]:
+    return db.query(models.Person).filter(models.Person.uid == uid).first()
+
+
+def update_person(
+    db: Session,
+    person_id: int,
+    surname: Optional[str] = None,
+    given_name: Optional[str] = None,
+    uid: Optional[str] = None,
+    birthdate: Optional[date] = None,
+    gender: Optional[str] = None,
+    user_account_id: Optional[str] = None,
+    username: Optional[str] = None,
+    email: Optional[str] = None,
+) -> models.Person:
     person = get_person(db, person_id)
-    if name is not None:
-        person.name = name
+    if surname is not None:
+        person.surname = surname
+    if given_name is not None:
+        person.given_name = given_name
+    if uid is not None:
+        person.uid = uid
+    if birthdate is not None:
+        person.birthdate = birthdate
+    if gender is not None:
+        person.gender = gender
+    if user_account_id is not None:
+        person.user_account_id = user_account_id
+    if username is not None:
+        person.username = username
     if email is not None:
         person.email = email
     db.commit()
     db.refresh(person)
     return person
 
+
 def delete_person(db: Session, person_id: int) -> None:
     person = get_person(db, person_id)
+    open_bands = db.query(models.Band).filter(
+        models.Band.person_id == person_id,
+        models.Band.status.in_([BAND_ISSUED, BAND_RESERVED, BAND_LOST]),
+    ).first()
+    if open_bands:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Person hat noch Bänder in Verwendung (ausgegeben/reserviert/verloren) und kann nicht gelöscht werden",
+        )
+    for member in db.query(models.TrainingGroupMember).filter(
+        models.TrainingGroupMember.person_id == person_id
+    ).all():
+        db.delete(member)
     db.delete(person)
     db.commit()
+
 
 def _touch_export_meta(db: Session) -> None:
     meta = db.query(models.ExportMeta).filter(models.ExportMeta.id == 1).first()
@@ -214,25 +653,136 @@ def _touch_export_meta(db: Session) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Training groups
+# ---------------------------------------------------------------------------
+
+def create_training_group(db: Session, name: str) -> models.TrainingGroup:
+    name = name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Name des Vereins ist erforderlich")
+    existing = db.query(models.TrainingGroup).filter(models.TrainingGroup.name == name).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Gruppenname bereits vergeben",
+        )
+    group = models.TrainingGroup(name=name)
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    return group
+
+
+def get_all_training_groups(db: Session) -> List[models.TrainingGroup]:
+    return (
+        db.query(models.TrainingGroup)
+        .order_by(models.TrainingGroup.name)
+        .all()
+    )
+
+
+def get_training_group(db: Session, group_id: int) -> models.TrainingGroup:
+    group = db.query(models.TrainingGroup).filter(models.TrainingGroup.id == group_id).first()
+    if not group:
+        raise HTTPException(status_code=404, detail="Trainingsgruppe nicht gefunden")
+    return group
+
+
+def update_training_group(db: Session, group_id: int, name: str) -> models.TrainingGroup:
+    group = get_training_group(db, group_id)
+    name = name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Name der Gruppe ist erforderlich")
+    other = (
+        db.query(models.TrainingGroup)
+        .filter(models.TrainingGroup.name == name, models.TrainingGroup.id != group_id)
+        .first()
+    )
+    if other:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Gruppenname bereits vergeben",
+        )
+    group.name = name
+    db.commit()
+    db.refresh(group)
+    return group
+
+
+def delete_training_group(db: Session, group_id: int) -> None:
+    group = get_training_group(db, group_id)
+    db.delete(group)
+    db.commit()
+
+
+def add_group_member(db: Session, group_id: int, person_id: int) -> models.TrainingGroupMember:
+    group = get_training_group(db, group_id)
+    person = get_person(db, person_id)
+    existing = (
+        db.query(models.TrainingGroupMember)
+        .filter(
+            models.TrainingGroupMember.group_id == group.id,
+            models.TrainingGroupMember.person_id == person.id,
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Person ist bereits Mitglied der Gruppe",
+        )
+    member = models.TrainingGroupMember(group_id=group.id, person_id=person.id)
+    db.add(member)
+    db.commit()
+    db.refresh(member)
+    return member
+
+
+def remove_group_member(db: Session, group_id: int, person_id: int) -> None:
+    group = get_training_group(db, group_id)
+    get_person(db, person_id)
+    member = (
+        db.query(models.TrainingGroupMember)
+        .filter(
+            models.TrainingGroupMember.group_id == group.id,
+            models.TrainingGroupMember.person_id == person_id,
+        )
+        .first()
+    )
+    if not member:
+        raise HTTPException(status_code=404, detail="Person ist nicht Mitglied der Gruppe")
+    db.delete(member)
+    db.commit()
+
+
+# ---------------------------------------------------------------------------
 # Export helpers (used by the scheduler)
 # ---------------------------------------------------------------------------
 
 def generate_export_data(db: Session) -> List[dict]:
     """Return a list of dicts with the current status of every band.
 
-    Each dict contains ``band_number``, ``issued`` (bool) and ``person_name`` (empty
-    string if not issued).  This structure can be serialized directly to JSON or
-    CSV.
+    Each dict contains ``band_number``, ``status``, ``issued`` (bool, kept
+    for backward compatibility), person data and the issue/return dates.
+    This structure can be serialized directly to JSON or CSV.
     """
+    from datetime import date as _date
+
     data = []
-    for band in db.query(models.Band).all():
-        last = _last_issue(db, band.id)
-        issued = bool(last and last.action == "ISSUE")
+    for band in db.query(models.Band).order_by(models.Band.number).all():
+        person = _person_of_band(db, band)
+        issued = band.status == BAND_ISSUED
         data.append(
             {
                 "band_number": band.number,
+                "status": band.status,
                 "issued": issued,
-                "person_name": last.person_name if issued else "",
+                "person_id": person.id if person else None,
+                "person_name": (person.full_name if person else ""),
+                "person_birthdate": person.birthdate.isoformat() if (person and person.birthdate) else "",
+                "person_gender": person.gender if (person and person.gender) else "",
+                "issued_date": band.issued_date.isoformat(sep=" ", timespec="seconds") if band.issued_date else "",
+                "returned_date": band.returned_date.isoformat(sep=" ", timespec="seconds") if band.returned_date else "",
             }
         )
     return data

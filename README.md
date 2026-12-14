@@ -4,13 +4,20 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 
 ## Features
 
-* Mehrbenutzer‑Login (Benutzername / Passwort) mit JWT‑Authentifizierung
-* Verwaltung von Nummernkreisen und einzelnen Bändern
-* Ausgabe (`ISSUE`) und Rückgabe (`RETURN`) mit Protokollierung
-* Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung
-* Deutsches UI (lokalisiert für `de‑DE`)
-* Responsive Design – funktioniert als Web‑App, PWA (Android) und kann später mit Electron als Desktop‑App verpackt werden
-* Der Server kann später auf einem Raspberry Pi laufen, jetzt lokal auf jedem Rechner.
+* Mehrbenutzer‑Login (Benutzername / Passwort) mit JWT‑Authentifizierung (Rollen: Admin / User)
+* Verwaltung von Nummernkreisen (Von–Bis plus Name, Farbe, Gültig‑bis, Einlasszeiten, Notiz) und einzelnen Bändern
+* Band‑Status: verfügbar, reserviert, ausgegeben, verloren
+* Ausgabe (`ISSUE`) und Rücknahme (`RETURN`) mit vollständiger Protokollierung
+* Reservieren und Reservierung aufheben von Bändern
+* Verlust melden für ausgegebene Bänder, „Wieder auffinden“ stellt den vorherigen Zustand wieder her
+* Tauschen: zwei Bändchen derselben Person können getauscht werden (Ziel‑Band muss verfügbar sein)
+* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail) mit CSV‑Import (auch alte DLRG‑Spaltennamen)
+* Trainingsgruppen voll funktional (anlegen, Mitglieder pflegen, umbenennen, löschen)
+* Historie je Band und je Person
+* Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung, zusätzlich manueller Export
+* Deutsches UI (lokalisiert für `de‑DE`) mit echter Bedienungsanleitung im System (Menüpunkt „Anleitung“)
+* PWA für Android (als App installierbar, offline‑fähiger App‑Shell‑Cache), responsive Design – kann später mit Electron als Desktop‑App verpackt werden
+* Der Server kann später auf einem Raspberry Pi laufen, jetzt lokal auf jedem Rechner.
 
 ## Projektstruktur
 
@@ -31,19 +38,23 @@ Drehkreuz‑Armbändchen/
 ├─ client/                      # React‑Vite SPA
 │   ├─ src/
 │   │   ├─ i18n/de.json
-│   │   ├─ components/
-│   │   │   ├─ Login.jsx
-│   │   │   ├─ Dashboard.jsx
-│   │   │   ├─ IssueDialog.jsx
-│   │   │   └─ ReturnDialog.jsx
+│   │   ├─ components/          # Dashboard, Bands, BandTable, Dialoge (Issue, Return,
+│   │   │   │                   # Reserve, Swap), Personen (People, PeopleCreate,
+│   │   │   │                   # PeopleImport, PersonEdit), Groups, Settings,
+│   │   │   │                   # Users, Guide
 │   │   ├─ services/api.ts
-│   │   └─ App.jsx
+│   │   └─ App.jsx, main.jsx
+│   ├─ public/                  # PWA: manifest.webmanifest, Icons, sw.js
 │   ├─ index.html
 │   ├─ vite.config.ts
 │   ├─ tailwind.config.cjs
 │   ├─ postcss.config.cjs
 │   └─ package.json
 │
+├─ install-armv6.sh             # Raspberry‑Pi‑Installer (eine Zeile)
+├─ service/                     # Systemd‑Unit und Update‑Skripte (Raspberry Pi)
+├─ tests/e2e/                   # Playwright‑E2E‑Tests
+├─ playwright.config.ts
 ├─ .gitignore
 └─ README.md
 ```
@@ -70,7 +81,7 @@ cd client
 npm install
 npm run dev   # Vite dev‑Server, standardmäßig http://localhost:5173
 ```
-Das Frontend kommuniziert mit dem Backend über `http://localhost:8000/api`.
+Das Frontend ruft die API ausschließlich über den relativen Pfad `/api` auf; der Vite‑Dev‑Server leitet ihn an `http://127.0.0.1:8000/api` weiter (siehe `client/vite.config.ts`).
 
 # Installation auf Raspberry Pi (ARMv6, Raspberry OS Lite)
 
@@ -108,8 +119,8 @@ sudo /opt/armbaendchen/service/armbaendchen-update.sh
 ```
 Der Helper pullt die neuesten Änderungen, installiert neue Python‑Abhängigkeiten, führt ggf. notwendige Datenbankschema‑Updates durch und startet den Service neu.
 
-* **Neu:** Das Update‑Script unterstützt jetzt das Flag `--repair` (oder `--force`). Mit diesem Flag werden selbst bei identischem Repository‑Stand ein vollständiger Reset und eine Neuinstallation des Frontends erzwungen – ideal zur Wiederherstellung einer beschädigten oder unvollständigen Installation.
-* **Neu:** Bei einem regulären Update prüft das Skript zudem, ob `client/dist/index.html` fehlt und führt dann ebenfalls einen Reset des Frontends aus.
+* Das Update‑Skript unterstützt das Flag `--repair` (bzw. `--force`): selbst bei identischem Repository‑Stand werden dann ein vollständiger Reset und eine Neuinstallation des Frontends erzwungen – ideal zur Wiederherstellung einer beschädigten oder unvollständigen Installation.
+* Bei einem regulären Update prüft das Skript zusätzlich, ob `client/dist/index.html` fehlt, und führt dann ebenfalls einen Reset des Frontends aus.
 
 ## Weiterführende Dokumentation
 
@@ -120,15 +131,18 @@ Der Helper pullt die neuesten Änderungen, installiert neue Python‑Abhängigke
 
 ## Datenbank
 
-Die SQLite‑Datenbank wird unter dem Installationspfad in einem persistenten Verzeichnis abgelegt:
+Die SQLite‑Datenbank wird im Verzeichnis `data/` neben dem Backend abgelegt:
 ```
-/opt/armbaendchen/data/data.db
+lokal:          backend/data/data.db
+Raspberry Pi:   /opt/armbaendchen/backend/data/data.db
 ```
-Das Verzeichnis `data/` wird vom Installer angelegt und mit dem System‑Benutzer `armbaendchen` besessen, sodass die Datenbank über Neustarts und Service‑Neustarts hinweg erhalten bleibt.
+Das Verzeichnis `data/` wird vom Server automatisch angelegt und mit dem System‑Benutzer `armbaendchen` besessen, sodass die Datenbank über Neustarts und Service‑Neustarts hinweg erhalten bleibt.
+
+**Migration:** Beim Serverstart wird das Datenbankschema automatisch geprüft und – falls nötig – um neue Spalten ergänzt (`ALTER TABLE … ADD COLUMN`, idempotent). Bestehende Installationen werden dadurch beim Update automatisch mitgenommen; es gibt kein separates Migrations‑Tool. Daten gehen dabei nicht verloren.
 
 ## Erster Admin‑Benutzer
 
-Beim ersten Start ist die Benutzertabelle leer. Das Backend erlaubt das Anlegen des aller‑ersten Benutzers (typischerweise ein Administrator) **ohne Authentifizierung**. Das Frontend bietet jetzt einen Setup‑Screen dafür:
+Beim ersten Start ist die Benutzertabelle leer. Das Backend erlaubt das Anlegen des aller‑ersten Benutzers (typischerweise ein Administrator) **ohne Authentifizierung**. Das Frontend bietet einen Setup‑Screen dafür:
 1. Rufen Sie die Anwendung im Browser auf (z. B. `http://<IP‑Adresse>:8000`).
 2. Klicken Sie auf **„Ersten Admin anlegen“** und geben Sie Benutzername und Passwort ein.
 3. Nach erfolgreicher Erstellung können Sie sich mit den neuen Zugangsdaten anmelden.
@@ -155,45 +169,113 @@ Viel Spaß beim Entwickeln!
 * **Mobile** – das Menü ist eingeklappt und wird per Klick (Hamburger‑Icon) geöffnet.
 
 #### Menüpunkte
-- **Armbändchen** – Übersicht über alle Bänder.
+- **Armbändchen** – Übersicht über alle Bänder mit Status, Person, Datum und Aktionen.
 - **Personen**
-  - **Anlegen** – neue Personen hinzufügen.
-  - **Importieren** – Personen‑Stammdaten aus einer CSV‑Datei laden.
+  - **anlegen** – neue Personen hinzufügen.
+  - **importieren** – Personen‑Stammdaten aus einer CSV‑Datei laden (nur Admin).
 - **Trainingsgruppen** – Verwaltung von Trainingsgruppen.
 - **Einstellungen**
   - **Nummernkreise** – Nummernkreis‑Verwaltung.
-  - **Trainingsgruppen** – Einstellungen zu Trainingsgruppen.
-  - **Benutzerverwaltung** – Admins und Rollen verwalten.
-- **Anleitung** – Diese Dokumentation (online verfügbar im UI).
+  - **Benutzerverwaltung** – Benutzer und Rollen verwalten (nur Admin).
+- **Anleitung** – Bedienungsanleitung im System (der Inhalt entspricht den nachfolgenden Abschnitten dieser README).
+
+### Nummernkreise und Bänder
+Ein Nummernkreis definiert einen Bereich von Band‑Nummern (Von–Bis) plus Zusatzinformationen:
+
+| Feld | Beschreibung |
+|------|--------------|
+| **Von / Bis** | Band‑Nummernbereich (inklusive); Verwaltungsbasis für das Anlegen der Bänder. |
+| **Name** | Freitext‑Bezeichnung des Kreises. |
+| **Farbe** | Hex‑Farbe (`#rrggbb`) zur Kennzeichnung des Kreises. |
+| **Gültig bis** | Optionales Datum. |
+| **Einlasszeiten** | Optionale Liste von Uhrzeiten (`HH:MM`), mehrere möglich. |
+| **Notiz** | Freier Text mit Hinweisen zum Kreis. |
+
+* Noch fehlende Bänder des Bereichs werden über den Button **„Fehlende Bänder anlegen"** serverseitig angelegt.
+* Nummernkreise, die bereits Bänder enthalten, können nicht gelöscht werden (Schutz vor Datenverlust); bestehende Kreise lassen sich über **„Bearbeiten"** ändern.
 
 ### Armbändchen‑Übersicht
 | Feld | Beschreibung |
 |------|--------------|
 | **Nummer** | Eindeutige, unveränderliche Chip‑Nummer (nicht editierbar). |
-| **Status** | `verfügbar`, `reserviert`, `ausgegeben`, `Verlust`. |
+| **Status** | `Verfügbar`, `Reserviert`, `Ausgegeben`, `Verloren` (API‑Werte: `verfügbar`, `reserviert`, `ausgegeben`, `verlust`). |
 | **Person** | Zugeordnete Person (falls reserviert/ausgegeben). |
 | **Datum der Ausgabe** | Zeitpunkt der Ausgabe. |
 | **Datum der Rückgabe** | Zeitpunkt der Rückgabe. |
 
-#### Aktionen
-* **Reservieren** – Band einer Person zuordnen (ohne Ausgabe). 
-* **Ausgabe festhalten** – Ausgabedatum und ausführende Person speichern.
-* **Rückgabe festhalten** – Rückgabedatum erfassen; optional wird die Zuordnung gelöscht (Bestätigung nötig).
-* **Reservierung aufheben** – Zuordnung entfernen, ohne Rückgabe.
-* **Historie anzeigen** – Vollständige Protokoll‑Ansicht für jedes Band.
+#### Aktionen pro Status
+| Status | Verfügbare Aktionen |
+|--------|---------------------|
+| Verfügbar | Ausgeben, Reservieren, Historie |
+| Reserviert | Reservierung aufheben, Historie |
+| Ausgegeben | Zurücknehmen, Verloren melden, Tauschen, Historie |
+| Verloren | Wieder auffinden, Historie |
+
+* **Ausgeben (ISSUE)** – Band einer Person zuordnen (Name eingeben oder – empfohlen – Person aus der Liste wählen); Ausgabedatum und ausführender Benutzer werden gespeichert und protokolliert.
+* **Zurücknehmen (RETURN)** – Person entfernen, Rückgabedatum festhalten; der Vorgang wird protokolliert (Bestätigung erforderlich).
+* **Reservieren** – verfügbares Band einer Person vorgehalten (ohne Ausgabe); Status wird „Reserviert".
+* **Reservierung aufheben** – Zuordnung entfernen; das Band ist wieder verfügbar.
+* **Verloren melden** – nur ausgegebene Bänder können als „Verloren" markiert werden; das Band wird aus dem Betrieb genommen.
+* **Wieder auffinden** – stellt den Zustand eines verloren gemeldeten Bands wieder her: ausgegeben (mit Person) oder verfügbar.
+* **Tauschen** – zwei Bändchen **derselben Person** werden getauscht (z. B. 50 → 811), etwa bei defekten Bändern: Das Ziel‑Band muss verfügbar sein. Danach ist das Ziel‑Band derselben Person ausgegeben und das alte Band wieder verfügbar.
+* **Historie anzeigen** – vollständige Protokoll‑Ansicht für jedes Band.
+
+Ausgeben und Zurücknehmen sind auch von der Personenseite möglich: dort kann ein verfügbares Band direkt einer Person zugewiesen werden.
 
 ### Personen‑Verwaltung
-* **Liste** aller Personen mit Übersicht über zugeordnete Bänder.
-* **Band zuordnen** – gleich wie bei Armbändchen (Reservieren, Ausgabe, Rückgabe, Aufhebung).
-* **Bänder tauschen** – Zwei Personen können Bänder tauschen (Bestätigung erforderlich).
-* **Mehrere Bänder pro Person** – Ausnahme, erfordert explizite Bestätigung durch den Nutzer.
-* **Verlust‑Markierung** – Bei Verlust‑Status kann „nicht erneut fragen“ aktiviert werden, sodass keine weitere Nachfrage erfolgt.
-* **Historie** – Chronologische Ansicht aller Aktionen einer Person.
+Personen‑Stammdaten (Menü: **Personen → anlegen**):
+
+| Feld | Beschreibung |
+|------|--------------|
+| **Nachname** | Verpflichtend. |
+| **Vorname** | Optional. |
+| **Geb.-Datum** | Optional, Datum. |
+| **Geschlecht** | Freitext. |
+| **Personen-ID-VMS** | Externe ID (einzigartig; dient beim Import als Update‑Schlüssel). |
+| **User-Account-ID** | ID des User‑Accounts (z. B. DLRG‑Account). |
+| **Username** | Benutzername des Accounts. |
+| **Email** | E‑Mail‑Adresse. |
+
+* **Liste** aller Personen mit Übersicht über die zugeordneten Bänder.
+* **Band zuordnen** – verfügbares Band direkt von der Personenseite aus ausgeben.
+* **Historie** – chronologische Ansicht aller Aktionen einer Person.
+* Nicht‑Admin‑Benutzer sehen Personen nur; Schreibzugriff (anlegen, bearbeiten, importieren) ist Admins vorbehalten.
+
+### CSV‑Import (Personen → importieren)
+* Datei mit Kopfzeile; Trennzeichen wird automatisch erkannt (`,` oder `;`); UTF‑8 und Latin‑1 werden akzeptiert.
+* Zeilen mit bekannter **Personen‑ID‑VMS** aktualisieren die bestehende Person; übrige Zeilen werden neu angelegt.
+* Der Import meldet die Anzahl angelegter und aktualisierter Personen (nur Admin).
+
+Erkannte Spalten – u. a. die bisherigen DLRG‑Spaltennamen – z. B.:
+
+```
+DLRG-Manager-ID;Vorname;Nachname;Geb.-Datum;Geschlecht;DLRG-Account-ID;DLRG-Account;Email
+12345;Max;Mustermann;01.05.1990;m;99887;max.mustermann;max@example.org
+```
+
+Weiter gebräuchliche Kopfzeilen: `Personen-ID-VMS`, `Personen-ID`, `Name` (kombiniert: letztes Wort = Nachname), `Geburtsdatum`, `Geschlecht`, `User-Account-ID`, `Username`, `Email`/`E-Mail`. Datumsformate: `JJJJ-MM-TT` oder `TT.MM.JJJJ`. Pflichtspalte: `Nachname` (oder `Name`).
+
+### Trainingsgruppen
+* Gruppe anlegen (Name), **Mitglieder** per Person‑Auswahl hinzufügen und wieder entfernen, Gruppe umbenennen und löschen.
+* Sinnvoll z. B. für die Platzvergabe am Drehkreuz.
+
+### Historie und Export
+* **Historie** – je Band und je Person: alle Aktionen (Ausgabe, Rückgabe, Reservierung, Aufhebung, Verlust, Wieder auffinden, Tauschen) mit Zeitpunkt, Band, Person und Benutzer.
+* **Export (JSON + CSV)** – manuell per Export‑Buttons im Dashboard; zusätzlich erzeugt der Server automatisch 30 Minuten nach der letzten Änderung einen Export im Export‑Verzeichnis (`backend/export/`: `export.json`, `export.csv`).
 
 ---
 
 ## Anleitung verfügbar im System
-Die komplette Bedienungsanleitung ist jetzt direkt über den Menüpunkt **„Anleitung“** im Frontend abrufbar. Dort finden Sie dieselben Informationen wie in dieser README, inklusive Screenshots und Schritt‑für‑Schritt‑Beschreibungen.
+Die komplette Bedienungsanleitung steht direkt über den Menüpunkt **„Anleitung"** im Frontend bereit. Sie umfasst die Abschnitte **Ersteinrichtung, Nummernkreise und Bänder, Band ausgeben (ISSUE), Band zurücknehmen (RETURN), Band reservieren, Verlust melden und wieder auffinden, Band tauschen, Personen und CSV‑Import, Trainingsgruppen sowie Historie und Export**. Der Inhalt entspricht den Abschnitten „Anwendung – Menü und Funktionen" dieser README – beide bleiben gemeinsam aktuell.
+
+## PWA für Android (als App installieren)
+Das Frontend ist eine installierbare Progressive Web App: Manifest, Icons (192/512 px) und Service Worker liegen in `client/public/`.
+
+1. Rufen Sie die Anwendung im **Chrome**‑Browser auf dem Smartphone auf (z. B. `http://<Server‑IP>:8000`).
+2. Menü → **„App installieren"** (bzw. „Zum Home‑Screen hinzufügen").
+3. Das App‑Icon erscheint auf dem Startbildschirm; die App startet vollbild ohne Browser‑Oberfläche.
+
+Der Service Worker cacht die statischen Assets der App‑Shell, damit die Oberfläche auch bei schwachem Netz sofort startet; Daten werden dabei immer direkt vom Server geladen (API‑Requests werden nie aus dem Cache bedient).
 
 ---
 

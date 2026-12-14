@@ -1,9 +1,23 @@
 """SQLAlchemy models and Pydantic schemas for the application.
 
-All tables are defined in a single SQLite file (`data.db`).  The models are
-simple and reflect exactly the requirements described in the spec.
+All tables are defined in a single SQLite file (``data.db``).
+
+Band status model
+-----------------
+Each band has a ``status`` column with one of the values from
+:data:`BAND_STATUSES`:
+
+* ``verfügbar``   – available, can be issued
+* ``reserviert``  – reserved for a person
+* ``ausgegeben``  – issued to a person
+* ``verlust``     – reported lost
+
+Every action (issue, return, reserve, cancel reservation, loss, restore,
+swap) is additionally logged in the ``issues`` table as an audit trail /
+history.
 """
 
+import json
 from datetime import datetime, date
 from typing import Optional, List
 
@@ -13,15 +27,17 @@ from sqlalchemy import (
     String,
     Date,
     DateTime,
-    Enum,
     ForeignKey,
     CheckConstraint,
     UniqueConstraint,
 )
 from sqlalchemy.orm import relationship, declarative_base
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
 Base = declarative_base()
+
+# Valid values for ``Band.status`` (German, as shown in the UI)
+BAND_STATUSES = ["verfügbar", "reserviert", "ausgegeben", "verlust"]
 
 
 # ---------------------------------------------------------------------------
@@ -41,9 +57,13 @@ class User(Base):
 class NumberRange(Base):
     __tablename__ = "number_ranges"
     id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=True)
     range_start = Column(Integer, nullable=False)
     range_end = Column(Integer, nullable=False)
     valid_until = Column(Date, nullable=False, default=date(9999, 12, 31))
+    color = Column(String, nullable=True)  # hex color, e.g. "#123456"
+    entry_times = Column(String, nullable=True)  # JSON list of "HH:MM"
+    note = Column(String, nullable=True)
 
     __table_args__ = (
         CheckConstraint("range_start <= range_end", name="ck_range_start_end"),
@@ -51,34 +71,103 @@ class NumberRange(Base):
 
     bands = relationship("Band", back_populates="range")
 
+    def get_entry_times(self) -> List[str]:
+        """Return the entry times as a list (JSON column)."""
+        if not self.entry_times:
+            return []
+        try:
+            value = json.loads(self.entry_times)
+            return value if isinstance(value, list) else []
+        except ValueError:
+            return []
+
 
 class Person(Base):
+    """A person (club member / swimmer).
+
+    Field mapping (CSV import column → attribute):
+        DLRG-Manager-ID  → ``uid`` (Personen-ID-VMS, unique link key)
+        DLRG-Account-Id  → ``user_account_id`` (User-Account-ID)
+        DLRG-Account     → ``username`` (Username)
+    """
     __tablename__ = "persons"
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, nullable=False)
+    uid = Column(String, unique=True, nullable=True, index=True)          # Personen-ID-VMS
+    surname = Column(String, nullable=False)                              # Nachname
+    given_name = Column(String, nullable=True)                            # Vorname
+    birthdate = Column(Date, nullable=True)                               # Geb.-Datum
+    gender = Column(String, nullable=True)                                # Geschlecht (Freitext)
+    user_account_id = Column(String, nullable=True)                       # User-Account-ID
+    username = Column(String, nullable=True)                              # Username
     email = Column(String, nullable=True)
+
+    bands = relationship("Band", back_populates="person")
+
+    @property
+    def full_name(self) -> str:
+        return " ".join(part for part in (self.given_name, self.surname) if part).strip()
+
 
 class Band(Base):
     __tablename__ = "bands"
     id = Column(Integer, primary_key=True, index=True)
     number = Column(Integer, unique=True, nullable=False, index=True)
     range_id = Column(Integer, ForeignKey("number_ranges.id"), nullable=False)
+    status = Column(String, nullable=False, default="verfügbar")
+    person_id = Column(Integer, ForeignKey("persons.id"), nullable=True)
+    issued_date = Column(DateTime, nullable=True)
+    returned_date = Column(DateTime, nullable=True)
 
     range = relationship("NumberRange", back_populates="bands")
+    person = relationship("Person", back_populates="bands")
     issues = relationship("Issue", back_populates="band", order_by="Issue.timestamp")
 
 
 class Issue(Base):
+    """Audit entry for every band action (history).
+
+    ``action`` is one of: ``ISSUE``, ``RETURN``, ``RESERVE``,
+    ``CANCEL_RESERVE``, ``LOSS``, ``RESTORE``, ``SWAP_OUT``, ``SWAP_IN``.
+    """
     __tablename__ = "issues"
     id = Column(Integer, primary_key=True, index=True)
     band_id = Column(Integer, ForeignKey("bands.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    action = Column(String, nullable=False)  # "ISSUE" or "RETURN"
+    action = Column(String, nullable=False)
     person_name = Column(String, nullable=False)
+    person_id = Column(Integer, ForeignKey("persons.id"), nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     band = relationship("Band", back_populates="issues")
     user = relationship("User", back_populates="issues")
+    person = relationship("Person")
+
+
+class TrainingGroup(Base):
+    __tablename__ = "training_groups"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, unique=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    members = relationship(
+        "TrainingGroupMember",
+        back_populates="group",
+        cascade="all, delete-orphan",
+    )
+
+
+class TrainingGroupMember(Base):
+    __tablename__ = "training_group_members"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("training_groups.id"), nullable=False)
+    person_id = Column(Integer, ForeignKey("persons.id"), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("group_id", "person_id", name="uq_group_person"),
+    )
+
+    group = relationship("TrainingGroup", back_populates="members")
+    person = relationship("Person")
 
 
 class ExportMeta(Base):
@@ -113,18 +202,47 @@ class UserRead(BaseModel):
 
 
 class NumberRangeCreate(BaseModel):
+    name: Optional[str] = None
     range_start: int
     range_end: int
     valid_until: Optional[date] = None
+    color: Optional[str] = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    entry_times: List[str] = []
+    note: Optional[str] = None
+
+
+class NumberRangeUpdate(BaseModel):
+    name: Optional[str] = None
+    range_start: Optional[int] = None
+    range_end: Optional[int] = None
+    valid_until: Optional[date] = None
+    color: Optional[str] = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    entry_times: Optional[List[str]] = None
+    note: Optional[str] = None
 
 
 class NumberRangeRead(BaseModel):
     id: int
+    name: Optional[str] = None
     range_start: int
     range_end: int
     valid_until: date
+    color: Optional[str] = None
+    entry_times: List[str] = []
+    note: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("entry_times", mode="before")
+    @classmethod
+    def _parse_entry_times(cls, value):
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                return parsed if isinstance(parsed, list) else []
+            except ValueError:
+                return []
+        return value or []
 
 
 class BandCreate(BaseModel):
@@ -136,27 +254,45 @@ class BandRead(BaseModel):
     id: int
     number: int
     range_id: int
-    issued: bool = False
+    status: str = "verfügbar"
+    person_id: Optional[int] = None
     person_name: Optional[str] = None
+    issued: bool = False
     issued_date: Optional[datetime] = None
     returned_date: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="after")
+    def _derive_issued(self):
+        """``issued`` spiegelt den Status ``ausgegeben`` (Abwärtskompatibilität)."""
+        if self.issued is False:
+            object.__setattr__(self, "issued", self.status == "ausgegeben")
+        return self
 
-class PersonCreate(BaseModel):
-    name: str = Field(..., min_length=1)
-    email: Optional[str] = None
-
-class PersonRead(BaseModel):
-    id: int
-    name: str
-    email: Optional[str] = None
-
-    model_config = ConfigDict(from_attributes=True)
 
 class IssueCreate(BaseModel):
-    person_name: str
+    """Payload for ``POST /api/bands/{id}/issue``.
+
+    Either ``person_id`` (preferred, person from the person database) or a
+    legacy free-text ``person_name`` may be supplied.
+    """
+    person_id: Optional[int] = None
+    person_name: Optional[str] = None
+
+
+class SwapCreate(BaseModel):
+    target_band_id: int
+
+
+class ReserveCreate(BaseModel):
+    person_id: int
+
+
+class PersonIssueCreate(BaseModel):
+    """Issue an available band to a person (from the person view)."""
+
+    band_id: int
 
 
 class IssueRead(BaseModel):
@@ -165,6 +301,73 @@ class IssueRead(BaseModel):
     user_id: int
     action: str
     person_name: str
+    person_id: Optional[int] = None
+    username: Optional[str] = None
     timestamp: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PersonCreate(BaseModel):
+    uid: Optional[str] = None                 # Personen-ID-VMS
+    surname: str = Field(..., min_length=1)   # Nachname (Pflichtfeld)
+    given_name: Optional[str] = None          # Vorname
+    birthdate: Optional[date] = None          # Geb.-Datum
+    gender: Optional[str] = None              # Geschlecht
+    user_account_id: Optional[str] = None     # User-Account-ID
+    username: Optional[str] = None            # Username
+    email: Optional[str] = None
+
+
+class PersonUpdate(BaseModel):
+    uid: Optional[str] = None
+    surname: Optional[str] = None
+    given_name: Optional[str] = None
+    birthdate: Optional[date] = None
+    gender: Optional[str] = None
+    user_account_id: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
+
+
+class PersonBandRead(BaseModel):
+    """A band currently linked to a person (issued or reserved)."""
+    id: int
+    number: int
+    status: str
+    issued_date: Optional[datetime] = None
+
+
+class PersonRead(BaseModel):
+    id: int
+    uid: Optional[str] = None
+    surname: str
+    given_name: Optional[str] = None
+    birthdate: Optional[date] = None
+    gender: Optional[str] = None
+    user_account_id: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
+    full_name: str
+    bands: List[PersonBandRead] = []
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TrainingGroupCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+
+
+class TrainingGroupMemberCreate(BaseModel):
+    person_id: int
+
+
+class TrainingGroupMemberRead(BaseModel):
+    person_id: int
+    person_name: Optional[str] = None
+
+
+class TrainingGroupRead(BaseModel):
+    id: int
+    name: str
+    members: List[TrainingGroupMemberRead] = []

@@ -1,43 +1,95 @@
 import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { createPerson } from "../services/api.ts";
 import i18n from "../i18n/de.json";
 
-export default function PeopleCreate() {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [error, setError] = useState("");
+const EMPTY = {
+  uid: "",
+  surname: "",
+  given_name: "",
+  birthdate: "",
+  gender: "",
+  user_account_id: "",
+  username: "",
+  email: "",
+};
 
-  const handleSubmit = async (e) => {
+const FIELDS = [
+  { key: "uid", label: i18n["people.field.uid"], type: "text" },
+  { key: "given_name", label: i18n["people.field.givenName"], type: "text" },
+  { key: "surname", label: i18n["people.field.surname"], type: "text" },
+  { key: "birthdate", label: i18n["people.field.birthdate"], type: "date" },
+  { key: "gender", label: i18n["people.field.gender"], type: "text" },
+  { key: "user_account_id", label: i18n["people.field.userAccountId"], type: "text" },
+  { key: "username", label: i18n["people.field.username"], type: "text" },
+  { key: "email", label: i18n["people.email"], type: "email" },
+];
+
+export default function PeopleCreate() {
+  const navigate = useNavigate();
+  const [fields, setFields] = useState(EMPTY);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const set = (key, value) => setFields((f) => ({ ...f, [key]: value }));
+
+  const handleSave = async (e) => {
     e.preventDefault();
-    if (!name) {
+    if (saving) return;
+    setError("");
+    if (!fields.surname.trim()) {
       setError(i18n["people.nameRequired"]);
       return;
     }
+    setSaving(true);
     try {
-      await createPerson(name, email);
-      alert(i18n["people.created"].replace("{name}", name));
-      setName("");
-      setEmail("");
-      setError("");
+      const payload = { ...fields };
+      // Datum: leer → null (sonst 422 beim Backend)
+      payload.birthdate = fields.birthdate || null;
+      await createPerson(payload);
+      navigate("/people", {
+        state: { message: i18n["people.created"].replace("{name}", fields.surname.trim()) },
+      });
     } catch (err) {
       setError(err.response?.data?.detail || i18n["people.create.error"]);
+      setSaving(false);
     }
   };
 
   return (
-    <div className="max-w-md mx-auto mt-8 p-4 border rounded">
-      <h2 className="text-xl font-bold mb-4">{i18n["people.create.title"]}</h2>
-      {error && <div className="text-red-600 mb-2">{error}</div>}
-      <form onSubmit={handleSubmit}>
-        <div className="mb-2">
-          <label className="block" htmlFor="person-name">{i18n["people.name"]}</label>
-          <input id="person-name" type="text" className="w-full p-2 rounded bg-moon-700 text-white" value={name} onChange={(e) => setName(e.target.value)} required />
+    <div className="w-full max-w-xl">
+      <h2 className="text-2xl font-bold mb-4">{i18n["people.create.title"]}</h2>
+      <form onSubmit={handleSave} className="bg-moon-800 text-white p-4 rounded space-y-3">
+        {FIELDS.map((f) => (
+          <label key={f.key} className="block">
+            <span className="block mb-1">{f.label}</span>
+            <input
+              id={f.key === "surname" ? "person-name" : "person-" + f.key}
+              type={f.type}
+              value={fields[f.key]}
+              onChange={(e) => set(f.key, e.target.value)}
+              className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
+            />
+          </label>
+        ))}
+        {error && <p className="text-red-400">{error}</p>}
+        <div className="flex gap-2">
+          <button
+            id="person-save-button"
+            type="submit"
+            disabled={saving}
+            className="bg-moon-600 hover:bg-moon-500 disabled:opacity-50 text-white py-1 px-3 rounded"
+          >
+            {i18n["people.create.button"]}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/people")}
+            className="bg-moon-700 hover:bg-moon-600 text-white py-1 px-3 rounded"
+          >
+            {i18n["button.cancel"]}
+          </button>
         </div>
-        <div className="mb-2">
-          <label className="block" htmlFor="person-email">{i18n["people.email"]}</label>
-          <input id="person-email" type="email" className="w-full p-2 rounded bg-moon-700 text-white" value={email} onChange={(e) => setEmail(e.target.value)} />
-        </div>
-        <button type="submit" id="person-create-button" className="bg-blue-500 text-white px-4 py-2 rounded">{i18n["people.create.button"]}</button>
       </form>
     </div>
   );
