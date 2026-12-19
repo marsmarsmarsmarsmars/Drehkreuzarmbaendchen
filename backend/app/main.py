@@ -8,7 +8,9 @@ router with all endpoints and launches the background export worker.
 import asyncio
 import csv
 import io
+import json
 import os
+import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from typing import Generator
 
@@ -690,15 +692,17 @@ def remove_group_member(group_id: int, person_id: int, db: Session = Depends(get
 
 
 # ---------------------------------------------------------------------------
-# Person import (CSV)
+# Person import (CSV, XML, JSON)
 # ---------------------------------------------------------------------------
 
-# Recognized column names (German, lower-cased, trimmed) → Person fields.
-# Legacy DLRG column names are kept as import keys.
+# Recognized column/field names (German, lower-cased, trimmed) → Person
+# fields. Used by all import formats (CSV, XML, JSON). Legacy DLRG field
+# names are kept as import keys.
 CSV_COLUMN_MAP = {
     "personen-id-vms": "uid",
     "personen-id": "uid",
     "dlrg-manager-id": "uid",
+    "uid": "uid",
     "vorname": "given_name",
     "nachname": "surname",
     "name": "surname",  # legacy single-column name
@@ -706,6 +710,7 @@ CSV_COLUMN_MAP = {
     "geburtsdatum": "birthdate",
     "birthdate": "birthdate",
     "geschlecht": "gender",
+    "geschlecht (text)": "gender",
     "gender": "gender",
     "user-account-id": "user_account_id",
     "dlrg-account-id": "user_account_id",
@@ -729,51 +734,187 @@ def _parse_german_date(value: str) -> date | None:
     return None
 
 
+def _matched_fields(fieldnames: list) -> dict:
+    """Map raw field names to Person fields via ``CSV_COLUMN_MAP``."""
+    header_map = {}
+    for raw in fieldnames:
+        key = (raw or "").strip().lower()
+        if key in CSV_COLUMN_MAP:
+            header_map[raw.strip()] = CSV_COLUMN_MAP[key]
+    return header_map
+
+
+def _parse_csv_rows(content: str):
+    """CSV: first line is the header, delimiter auto-detected (``;``/`,``)."""
+    first_line = content.splitlines()[0]
+    delimiter = ";" if first_line.count(";") >= max(1, first_line.count(",")) else ","
+    reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
+    fieldnames = list(reader.fieldnames or [])
+    rows = [
+        {(k or "").strip(): (v or "") for k, v in row.items() if k is not None}
+        for row in reader
+    ]
+    return _matched_fields(fieldnames), rows, fieldnames
+
+
+def _parse_xml_rows(content: str):
+    """DLRG „personenTable“ export: <tabledata><fields>/<data><row> with
+    <column-N> values (1-based, order follows the field list)."""
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as e:
+        raise HTTPException(status_code=400, detail=f"Ungültiges XML: {e}")
+
+    def local_name(tag: str) -> str:
+        return tag.split("}", 1)[1] if "}" in tag else tag
+
+    fields_el = root.find(".//fields")
+    data_el = root.find(".//data")
+    if fields_el is None or data_el is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Ungültiges XML-Format: „<fields>“ und „<data>“ fehlen (erwartet: „<tabledata>“-Struktur)",
+        )
+    fieldnames = [
+        (f.text or "").strip()
+        for f in fields_el
+        if local_name(f.tag) == "field" and (f.text or "").strip()
+    ]
+    rows = []
+    for row_el in data_el:
+        if local_name(row_el.tag) != "row":
+            continue
+        columns = {}
+        for child in row_el:
+            tag = local_name(child.tag)
+            if tag not in columns:
+                columns[tag] = (child.text or "").strip()
+        rows.append(
+            {
+                name: columns.get(f"column-{index}", columns.get(f"column{index}", ""))
+                for index, name in enumerate(fieldnames, start=1)
+            }
+        )
+    return _matched_fields(fieldnames), rows, fieldnames
+
+
+def _parse_json_rows(content: str):
+    """JSON mirroring the XML structure: object with ``fields`` (list of
+    field names in order) and ``data`` (list of rows). Rows may be objects
+    keyed by ``column-N`` (1-based position), by field name, or plain value
+    lists. An optional wrapping ``tabledata`` object is accepted."""
+    try:
+        doc = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise HTTPException(status_code=400, detail=f"Ungültiges JSON: {e}")
+    if isinstance(doc, dict) and isinstance(doc.get("tabledata"), dict):
+        doc = doc["tabledata"]
+    if not isinstance(doc, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Ungültiges JSON-Format: Objekt mit „fields“ und „data“ erwartet",
+        )
+    fields_raw = doc.get("fields")
+    if isinstance(fields_raw, dict):
+        fields_raw = list(fields_raw.values())
+    if not isinstance(fields_raw, list):
+        fields_raw = []
+    fieldnames = []
+    for entry in fields_raw:
+        if isinstance(entry, str):
+            name = entry.strip()
+        elif isinstance(entry, dict):
+            name = str(entry.get("name") or entry.get("field") or "").strip()
+        else:
+            name = ""
+        if name:
+            fieldnames.append(name)
+    rows = []
+    data_raw = doc.get("data")
+    if not isinstance(data_raw, list):
+        data_raw = []
+    for entry in data_raw:
+        row = {}
+        if isinstance(entry, dict):
+            for key, value in entry.items():
+                text = "" if value is None else str(value)
+                key_s = str(key).strip()
+                position_key = key_s.lower()
+                if position_key.startswith("column-") and position_key[7:].isdigit():
+                    index = int(position_key[7:])
+                    if 1 <= index <= len(fieldnames):
+                        row.setdefault(fieldnames[index - 1], text)
+                    else:
+                        row[key_s] = text
+                else:
+                    row[key_s] = text
+        elif isinstance(entry, list):
+            for index, value in enumerate(entry):
+                if index < len(fieldnames):
+                    row[fieldnames[index]] = "" if value is None else str(value)
+        rows.append(row)
+    return _matched_fields(fieldnames), rows, fieldnames
+
+
 @app.post("/api/persons/import")
 def import_persons(file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     try:
-        content = file.file.read().decode("utf-8-sig")
-    except UnicodeDecodeError:
+        raw = file.file.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Datei konnte nicht gelesen werden: {e}")
+    content = None
+    for encoding in ("utf-8-sig", "latin-1"):
         try:
-            content = file.file.read().decode("latin-1")
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Datei konnte nicht gelesen werden: {e}")
+            content = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if content is None:
+        raise HTTPException(status_code=400, detail="Datei konnte nicht gelesen werden")
     if not content.strip():
         raise HTTPException(status_code=400, detail="Datei ist leer")
     try:
-        first_line = content.splitlines()[0]
-        delimiter = ";" if first_line.count(";") >= max(1, first_line.count(",")) else ","
-        reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
-        if not reader.fieldnames:
-            raise HTTPException(status_code=400, detail="CSV ohne Kopfzeile")
-        header_map = {}
-        for raw in reader.fieldnames:
-            key = (raw or "").strip().lower()
-            if key in CSV_COLUMN_MAP:
-                header_map[raw.strip()] = CSV_COLUMN_MAP[key]
+        stripped = content.lstrip()
+        if stripped[:5].lower() == "<?xml" or "<tabledata" in content[:4000].lower():
+            header_map, rows, fieldnames = _parse_xml_rows(content)
+        elif stripped[:1] in ("{", "["):
+            header_map, rows, fieldnames = _parse_json_rows(content)
+        else:
+            header_map, rows, fieldnames = _parse_csv_rows(content)
+        if not fieldnames:
+            raise HTTPException(status_code=400, detail="Datei ohne Kopfzeile bzw. Felder erkannt")
         if "surname" not in header_map.values():
             raise HTTPException(
                 status_code=400,
-                detail="Ungültiges CSV-Format: Spalte „Nachname“ (oder „Name“) fehlt",
+                detail="Ungültiges Format: Spalte „Nachname“ (oder „Name“) fehlt",
             )
+        lower_names = {(f or "").strip().lower() for f in fieldnames}
+        legacy_name = "name" in lower_names and "nachname" not in lower_names
         created = 0
         updated = 0
-        for row in reader:
+        for row in rows:
             fields = {}
             for col, field in header_map.items():
                 value = (row.get(col) or "").strip()
-                fields[field] = value or None
+                # DLRG exports use "-" as "no value" placeholder
+                if value in ("-", "–"):
+                    value = ""
+                # Several columns may map to the same Person field (e.g.
+                # "uid" and "DLRG-Manager-ID" both → uid): the first
+                # non-empty value wins, empty/placeholder values never
+                # overwrite an already matched value.
+                if value:
+                    if fields.get(field) is None:
+                        fields[field] = value
             if fields.get("surname") is None:
                 continue
             # legacy "name" column: last token = surname, rest = given names
-            if "name" in reader.fieldnames and "nachname" not in [
-                (f or "").strip().lower() for f in reader.fieldnames
-            ]:
+            if legacy_name and fields.get("given_name") is None:
                 raw_name = fields["surname"] or ""
                 parts = raw_name.split()
                 fields["surname"] = parts[-1] if parts else raw_name
-                fields["given_name"] = " ".join(parts[:-1]) if len(parts) > 1 else fields.get("given_name")
+                fields["given_name"] = " ".join(parts[:-1]) if len(parts) > 1 else None
             if fields.get("birthdate"):
                 fields["birthdate"] = _parse_german_date(fields["birthdate"]) or None
             uid = fields.get("uid")

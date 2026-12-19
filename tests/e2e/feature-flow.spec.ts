@@ -13,6 +13,7 @@ import guideDe from '../../client/src/i18n/de.json';
  *   7. Personen-CSV-Import (legacy DLRG-Spaltennamen)
  *   8. Trainingsgruppen anlegen, Mitglieder pflegen, umbenennen, löschen
  *   9. Anleitung (Guide) rendert echte Inhalte
+ *   10. Personen-XML/JSON-Import (DLRG-„personenTable“-Format, Upsert)
  *
  * Nummerkreis ist pro Lauf einzigartig (Zeitstempel-basiert, eigenes Fenster
  * 500000..2499990 -> keine Kollision mit dem Geschäftsfluss-Test).
@@ -391,5 +392,105 @@ test.describe('Feature-Flow: Reservierung, Verlust, Tausch, Personen, Import, Gr
     for (const section of sections) {
       await expect(page.getByRole('heading', { name: section.title }).first()).toBeVisible();
     }
+  });
+
+  test('10. Personen-XML/JSON-Import (DLRG-Format, Upsert)', async ({ page, request }) => {
+    const token = await ensureLoggedIn(page);
+    const headers = { Authorization: `Bearer ${token}` };
+    const surname = `Xmltest-${base}`;
+    const uidA = `E2E-${base}-xml1`;
+    const uidB = `E2E-${base}-xml2`;
+    const uidJson = `E2E-${base}-json1`;
+
+    // DLRG-„personenTable“-XML: 8 Felder, DLRG-Manager-ID (→ uid) trägt
+    // überall den Platzhalter „-“ – prüft, dass der nicht uid überschreibt.
+    const fields = ['uid', 'Nachname', 'Vorname', 'Geb.-Datum', 'Geschlecht (Text)', 'DLRG-Manager-ID', 'DLRG-Account-Id', 'DLRG-Account'];
+    const xml = (rows: string[][]) =>
+      `<?xml version="1.0" encoding="utf-8"?>` +
+      `<tabledata><fields>${fields.map((f) => `<field>${f}</field>`).join('')}</fields>` +
+      `<data>${rows
+        .map(
+          (cols, i) =>
+            `<row id="${i + 1}">${cols.map((v, j) => `<column-${j + 1}>${v}</column-${j + 1}>`).join('')}</row>`
+        )
+        .join('')}</data></tabledata>`;
+
+    const xmlRows = [
+      [uidA, surname, 'Anna', '01.02.1990', 'weiblich', '-', `acc-${base}`, `user-a-${base}`],
+      [uidB, surname, 'Ben', '03.04.1995', 'männlich', '-', '-', '-'],
+    ];
+    const xmlBody = xml(xmlRows);
+
+    // XML über die UI importieren
+    await page.goto('/people/import');
+    await page.setInputFiles('#import-file', {
+      name: 'e2e-import.xml',
+      mimeType: 'application/xml',
+      buffer: Buffer.from(xmlBody, 'utf-8'),
+    });
+    await page.click('#import-button');
+    await expect(
+      page.getByText(`2 Personen angelegt, 0 aktualisiert`).first()
+    ).toBeVisible({ timeout: 10_000 });
+
+    // API: uid trotz DLRG-Manager-ID = „-“ gesetzt, Account-Felder gemappt
+    let persons: any[] = await (await request.get(`${API}/persons`, { headers })).json();
+    const a = persons.find((p) => p.uid === uidA);
+    expect(a, 'XML-Person A fehlt').toBeTruthy();
+    expect(a.surname).toBe(surname);
+    expect(a.given_name).toBe('Anna');
+    expect(a.user_account_id).toBe(`acc-${base}`);
+    expect(a.username).toBe(`user-a-${base}`);
+    const b = persons.find((p) => p.uid === uidB);
+    expect(b, 'XML-Person B fehlt').toBeTruthy();
+    expect(b.user_account_id ?? null, 'Platzhalter „-“ muss leer bleiben').toBeNull();
+
+    // XML erneut importieren -> Upsert (0 angelegt, 2 aktualisiert)
+    await page.goto('/people/import');
+    await page.setInputFiles('#import-file', {
+      name: 'e2e-import-again.xml',
+      mimeType: 'application/xml',
+      buffer: Buffer.from(xmlBody, 'utf-8'),
+    });
+    await page.click('#import-button');
+    await expect(
+      page.getByText(`0 Personen angelegt, 2 aktualisiert`).first()
+    ).toBeVisible({ timeout: 10_000 });
+
+    // JSON (gleiche Struktur wie XML) über die API
+    const jsonBody = JSON.stringify({
+      fields,
+      data: [
+        {
+          'column-1': uidJson,
+          'column-2': surname,
+          'column-3': 'Carla',
+          'column-4': '15.06.2000',
+          'column-5': 'weiblich',
+          'column-6': '-',
+          'column-7': `accj-${base}`,
+          'column-8': `user-j-${base}`,
+        },
+      ],
+    });
+    const jsonResp = await request.post(`${API}/persons/import`, {
+      headers,
+      multipart: {
+        file: {
+          name: 'e2e-import.json',
+          mimeType: 'application/json',
+          buffer: Buffer.from(jsonBody, 'utf-8'),
+        },
+      },
+    });
+    expect(jsonResp.status()).toBe(200);
+    expect((await jsonResp.json()).detail).toBe('1 Personen angelegt, 0 aktualisiert');
+
+    persons = await (await request.get(`${API}/persons`, { headers })).json();
+    const j = persons.find((p) => p.uid === uidJson);
+    expect(j, 'JSON-Person fehlt').toBeTruthy();
+    expect(j.given_name).toBe('Carla');
+    expect(j.user_account_id).toBe(`accj-${base}`);
+    expect(j.username).toBe(`user-j-${base}`);
   });
 });
