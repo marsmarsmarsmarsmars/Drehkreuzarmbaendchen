@@ -34,6 +34,7 @@ export default function PeopleImport() {
       } else {
         setError(err.response?.data?.detail || i18n["people.import.error"]);
       }
+    } finally {
       setSaving(false);
     }
   };
@@ -48,7 +49,7 @@ export default function PeopleImport() {
             ref={inputRef}
             id="import-file"
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xml,.json,text/csv,application/xml,application/json"
             onChange={(e) => setFile(e.target.files?.[0] || null)}
             className="w-full text-white bg-moon-900 border border-moon-600 rounded px-2 py-1"
           />

@@ -106,12 +106,12 @@
   "people.create.error": "Fehler beim Anlegen",
   "people.created": "Person \"{name}\" angelegt",
   "people.import.title": "Personen importieren",
-  "people.import.file": "CSV-Datei",
-  "people.import.fileRequired": "Bitte eine CSV-Datei auswählen",
+  "people.import.file": "Importdatei (CSV, XML oder JSON)",
+  "people.import.fileRequired": "Bitte eine Datei auswählen (CSV, XML oder JSON)",
   "people.import.button": "Importieren",
   "people.import.success": "Import erfolgreich",
   "people.import.error": "Fehler beim Import",
-  "people.import.hint": "CSV mit Kopfzeile (Trennzeichen ; oder ,). Erkannte Spalten: Personen-ID-VMS (oder DLRG-Manager-ID), Vorname, Nachname (oder Name), Geb.-Datum, Geschlecht, User-Account-ID (oder DLRG-Account-ID), Username (oder DLRG-Account), Email. Zeilen mit gleicher Personen-ID-VMS werden aktualisiert.",
+  "people.import.hint": "CSV, XML oder JSON – das Format wird automatisch am Inhalt erkannt. CSV: Kopfzeile, Trennzeichen ; oder ,. XML: DLRG-„personenTable“-Export (<tabledata> mit <fields>/<data>, Zeilen als <column-N>). JSON: Objekt mit „fields“ (Feldnamen in Reihenfolge) und „data“ (Zeilen als column-N-Objekte, Feldnamen-Objekte oder Wertelisten). Erkannte Spalten: Personen-ID-VMS (oder DLRG-Manager-ID), Vorname, Nachname (oder Name), Geb.-Datum (TT.MM.JJJJ), Geschlecht, User-Account-ID (oder DLRG-Account-ID), Username (oder DLRG-Account), Email. „-“ gilt als leer. Zeilen mit gleicher Personen-ID-VMS werden aktualisiert.",
   "people.edit.title": "Person bearbeiten",
   "people.saved": "Person gespeichert",
   "people.saveError": "Fehler beim Speichern",
@@ -248,11 +248,11 @@
       ]
     },
     {
-      "title": "Personen und CSV-Import",
-      "intro": "Personen werden unter dem Menü „Personen“ gepflegt und können per CSV importiert werden.",
+      "title": "Personen importieren (CSV, XML, JSON)",
+      "intro": "Personen werden unter dem Menü „Personen“ gepflegt und können per CSV, XML oder JSON importiert werden – das Format wird automatisch am Inhalt erkannt.",
       "points": [
         "Person anlegen: Nachname (Pflicht) sowie Vorname, Geb.-Datum, Geschlecht, Personen-ID-VMS, User-Account-ID, Username und Email (optional).",
-        "CSV-Import (Menü: Personen → importieren): Datei mit Kopfzeile, Trennzeichen ; oder ,. Erkannt werden u. a. die alten DLRG-Spaltennamen DLRG-Manager-ID und DLRG-Account.",
+        "Import (Menü: Personen → importieren): CSV (Kopfzeile, Trennzeichen ; oder ,), DLRG-„personenTable“-XML (<tabledata> mit <fields>/<data>, Zeilen als <column-1>…<column-9>) oder JSON (Objekt mit „fields“ und „data“, Zeilen als column-N-Objekte, Feldnamen-Objekte oder Wertelisten). Erkannt werden u. a. die alten DLRG-Spaltennamen DLRG-Manager-ID und DLRG-Account; Datumsformat TT.MM.JJJJ, „-“ wird als leer gewertet.",
         "Zeilen mit gleicher Personen-ID-VMS werden aktualisiert; neue Zeilen werden angelegt. Der Import meldet Anzahl angelegter und aktualisierter Personen.",
         "Unter der Person werden die zugeordneten Bänder angezeigt, dort kann auch ein freies Band direkt zugewiesen werden."
       ]

@@ -11,7 +11,7 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 * Reservieren und Reservierung aufheben von Bändern
 * Verlust melden für ausgegebene Bänder, „Wieder auffinden“ stellt den vorherigen Zustand wieder her
 * Tauschen: zwei Bändchen derselben Person können getauscht werden (Ziel‑Band muss verfügbar sein)
-* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail) mit CSV‑Import (auch alte DLRG‑Spaltennamen)
+* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
 * Trainingsgruppen voll funktional (anlegen, Mitglieder pflegen, umbenennen, löschen)
 * Historie je Band und je Person
 * Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung, zusätzlich manueller Export
@@ -172,7 +172,7 @@ Viel Spaß beim Entwickeln!
 - **Armbändchen** – Übersicht über alle Bänder mit Status, Person, Datum und Aktionen.
 - **Personen**
   - **anlegen** – neue Personen hinzufügen.
-  - **importieren** – Personen‑Stammdaten aus einer CSV‑Datei laden (nur Admin).
+  - **importieren** – Personen‑Stammdaten aus einer CSV-, XML‑ oder JSON‑Datei laden (Format am Inhalt erkannt, nur Admin).
 - **Trainingsgruppen** – Verwaltung von Trainingsgruppen.
 - **Einstellungen**
   - **Nummernkreise** – Nummernkreis‑Verwaltung.
@@ -241,19 +241,60 @@ Personen‑Stammdaten (Menü: **Personen → anlegen**):
 * **Historie** – chronologische Ansicht aller Aktionen einer Person.
 * Nicht‑Admin‑Benutzer sehen Personen nur; Schreibzugriff (anlegen, bearbeiten, importieren) ist Admins vorbehalten.
 
-### CSV‑Import (Personen → importieren)
-* Datei mit Kopfzeile; Trennzeichen wird automatisch erkannt (`,` oder `;`); UTF‑8 und Latin‑1 werden akzeptiert.
+### Personen‑Import (Personen → importieren)
+Der Import akzeptiert **CSV, XML und JSON**; das Format wird automatisch am Dateiinhalt erkannt (keine Dateinamen‑Endung nötig). Alle Formate werden über dieselbe Feldzuordnung importiert:
+
 * Zeilen mit bekannter **Personen‑ID‑VMS** aktualisieren die bestehende Person; übrige Zeilen werden neu angelegt.
 * Der Import meldet die Anzahl angelegter und aktualisierter Personen (nur Admin).
+* Der Wert `-` (auch `–`) wird in allen Formaten als *leer* gewertet; Datumsformate: `JJJJ-MM-TT` oder `TT.MM.JJJJ`.
+* Pflichtfeld: `Nachname` (oder `Name`). Fehlt es komplett, wird mit Fehler abgebrochen.
 
-Erkannte Spalten – u. a. die bisherigen DLRG‑Spaltennamen – z. B.:
+#### CSV
+Datei mit Kopfzeile; Trennzeichen wird automatisch erkannt (`,` oder `;`); UTF‑8 (mit/ohne BOM) und Latin‑1 werden akzeptiert.
 
 ```
 DLRG-Manager-ID;Vorname;Nachname;Geb.-Datum;Geschlecht;DLRG-Account-ID;DLRG-Account;Email
 12345;Max;Mustermann;01.05.1990;m;99887;max.mustermann;max@example.org
 ```
 
-Weiter gebräuchliche Kopfzeilen: `Personen-ID-VMS`, `Personen-ID`, `Name` (kombiniert: letztes Wort = Nachname), `Geburtsdatum`, `Geschlecht`, `User-Account-ID`, `Username`, `Email`/`E-Mail`. Datumsformate: `JJJJ-MM-TT` oder `TT.MM.JJJJ`. Pflichtspalte: `Nachname` (oder `Name`).
+Weiter gebräuchliche Kopfzeilen: `Personen-ID-VMS`, `Personen-ID`, `Name` (kombiniert: letztes Wort = Nachname), `Geburtsdatum`, `Geschlecht`, `User-Account-ID`, `Username`, `Email`/`E-Mail`.
+
+#### XML (DLRG‑„personenTable“-Export)
+Struktur `<tabledata>` mit `<fields>` (Feldnamen in Reihenfolge) und `<data>` (Zeilen als `<row>`, Werte als `<column-1>` … `<column-N>`, 1‑basiert, Reihenfolge folgt der Feldliste). XML‑Namespaces werden ignoriert; mehrere Spalten, die auf dasselbe Feld mappen (z. B. `uid` und `DLRG-Manager-ID`), lösen sich so auf, dass der erste nicht‑leere Wert gewinnt.
+
+```xml
+<tabledata>
+  <fields>
+    <field>uid</field><field>Nachname</field><field>Vorname</field>
+    <field>Geb.-Datum</field><field>Geschlecht (Text)</field>
+    <field>DLRG-Manager-ID</field><field>Gliederung</field>
+    <field>DLRG-Account-Id</field><field>DLRG-Account</field>
+  </fields>
+  <data>
+    <row id="1">
+      <column-1>12345</column-1><column-2>Mustermann</column-2>
+      <column-3>Max</column-3><column-4>01.05.1990</column-4>
+      <column-5>m</column-5><column-6>-</column-6>
+      <column-7>Ortsgruppe Beispiel e.V.</column-7>
+      <column-8>99887</column-8><column-9>max.mustermann</column-9>
+    </row>
+  </data>
+</tabledata>
+```
+
+#### JSON (gleiche Struktur wie XML)
+Objekt mit `fields` (Feldnamen in Reihenfolge) und `data` (Zeilen). Pro Zeile werden drei Formen akzeptiert: Objekte mit `column-N`-Schlüsseln (1‑basiert, wie im XML), Objekte direkt mit Feldnamen als Schlüssel oder einfache Wertelisten (Reihenfolge folgt `fields`). Ein optionales äußeres Objekt `{"tabledata": { … }}` wird ebenfalls erkannt.
+
+```json
+{
+  "fields": ["uid", "Nachname", "Vorname", "Geb.-Datum", "Geschlecht (Text)", "DLRG-Manager-ID", "DLRG-Account-Id", "DLRG-Account"],
+  "data": [
+    { "column-1": "12345", "column-2": "Mustermann", "column-3": "Max", "column-4": "01.05.1990", "column-5": "m", "column-6": "-", "column-7": "99887", "column-8": "max.mustermann" }
+  ]
+}
+```
+
+Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mit `400` und einer deutschen Fehlermeldung zurückgemeldet.
 
 ### Trainingsgruppen
 * Gruppe anlegen (Name), **Mitglieder** per Person‑Auswahl hinzufügen und wieder entfernen, Gruppe umbenennen und löschen.
@@ -266,7 +307,7 @@ Weiter gebräuchliche Kopfzeilen: `Personen-ID-VMS`, `Personen-ID`, `Name` (komb
 ---
 
 ## Anleitung verfügbar im System
-Die komplette Bedienungsanleitung steht direkt über den Menüpunkt **„Anleitung"** im Frontend bereit. Sie umfasst die Abschnitte **Ersteinrichtung, Nummernkreise und Bänder, Band ausgeben (ISSUE), Band zurücknehmen (RETURN), Band reservieren, Verlust melden und wieder auffinden, Band tauschen, Personen und CSV‑Import, Trainingsgruppen sowie Historie und Export**. Der Inhalt entspricht den Abschnitten „Anwendung – Menü und Funktionen" dieser README – beide bleiben gemeinsam aktuell.
+Die komplette Bedienungsanleitung steht direkt über den Menüpunkt **„Anleitung"** im Frontend bereit. Sie umfasst die Abschnitte **Ersteinrichtung, Nummernkreise und Bänder, Band ausgeben (ISSUE), Band zurücknehmen (RETURN), Band reservieren, Verlust melden und wieder auffinden, Band tauschen, Personen importieren (CSV, XML, JSON), Trainingsgruppen sowie Historie und Export**. Der Inhalt entspricht den Abschnitten „Anwendung – Menü und Funktionen" dieser README – beide bleiben gemeinsam aktuell.
 
 ## PWA für Android (als App installieren)
 Das Frontend ist eine installierbare Progressive Web App: Manifest, Icons (192/512 px) und Service Worker liegen in `client/public/`.
