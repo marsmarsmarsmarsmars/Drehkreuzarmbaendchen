@@ -1,0 +1,2 @@
+# Nur für CI/lokale Tests – nicht für das Raspberry-Pi-Deployment nötig
+pytest>=8.0

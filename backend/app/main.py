@@ -15,7 +15,7 @@ from datetime import date, datetime
 from typing import Generator
 
 import jwt
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -25,6 +25,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from . import auth, crud, i18n, models, scheduler
 from .models import (
+    AuditLogPage,
+    AuditLogRead,
     BandCreate,
     BandRead,
     IssueCreate,
@@ -37,6 +39,7 @@ from .models import (
     PersonRead,
     PersonUpdate,
     ReserveCreate,
+    SettingUpdate,
     SwapCreate,
     Token,
     TrainingGroupCreate,
@@ -236,19 +239,54 @@ def _require_admin(current_user: models.User) -> None:
         raise HTTPException(status_code=403, detail="Diese Aktion ist nur für Admins erlaubt")
 
 
+def _client_ip(request: Request | None) -> str | None:
+    if request is None or request.client is None:
+        return None
+    return request.client.host
+
+
+def _audit(
+    db: Session,
+    action: str,
+    current_user: models.User | None,
+    entity: str | None = None,
+    entity_id: int | None = None,
+    detail: dict | None = None,
+    request: Request | None = None,
+) -> None:
+    """Audit-Eintrag schreiben (Punkt 44). Darf die Hauptoperation nie brechen."""
+    try:
+        crud.add_audit_log(
+            db,
+            action=action,
+            user_id=current_user.id if current_user is not None else None,
+            entity=entity,
+            entity_id=entity_id,
+            detail=detail,
+            ip=_client_ip(request),
+        )
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Authentication endpoints
 # ---------------------------------------------------------------------------
 
 @app.post("/api/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = crud.authenticate_user(db, form_data.username, form_data.password)
     if not user:
+        _audit(db, "login_failed", None, detail={"username": form_data.username}, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=i18n.MESSAGES["invalid_credentials"],
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _audit(db, "login", user, request=request)
     access_token = auth.create_access_token(data={"sub": user.username})
     return Token(access_token=access_token)
 
@@ -274,6 +312,20 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     return user
 
 
+@app.get("/api/me")
+def me_endpoint(current_user: models.User = Depends(get_current_user)):
+    """Profil des eingeloggten Nutzers (Rolle für die UI-Einfachung)."""
+    return {"username": current_user.username, "role": current_user.role}
+
+
+@app.post("/api/logout")
+def logout_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    # JWT ist stateless – Logout protokolliert das Ereignis nur im Audit-Log
+    # (Punkt 14) und bestätigt es an den Client.
+    _audit(db, "logout", current_user, request=request)
+    return {"detail": "Abgemeldet"}
+
+
 # ---------------------------------------------------------------------------
 # User management
 # ---------------------------------------------------------------------------
@@ -291,23 +343,27 @@ def get_user_endpoint(user_id: int, db: Session = Depends(get_db), current_user:
 
 
 @app.put("/api/users/{user_id}", response_model=UserRead)
-def update_user_endpoint(user_id: int, user: UserCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def update_user_endpoint(user_id: int, user: UserCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
-    return crud.update_user(db, user_id, username=user.username, password=user.password, role=user.role)
+    updated = crud.update_user(db, user_id, username=user.username, password=user.password, role=user.role)
+    _audit(db, "user.update", current_user, entity="user", entity_id=updated.id, detail={"username": user.username}, request=request)
+    return updated
 
 
 @app.delete("/api/users/{user_id}")
-def delete_user_endpoint(user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def delete_user_endpoint(user_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     crud.delete_user(db, user_id)
+    _audit(db, "user.delete", current_user, entity="user", entity_id=user_id, request=request)
     return {"detail": "Benutzer gelöscht"}
 
 
 @app.post("/api/users", response_model=UserRead)
-def create_user(user: UserCreate, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
+def create_user(user: UserCreate, request: Request, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     # Allow creation of first user without authentication
     if db.query(models.User).first() is None:
         created = crud.create_user(db, username=user.username, password=user.password, role=user.role)
+        _audit(db, "user.create", None, entity="user", entity_id=created.id, detail={"username": user.username}, request=request)
         return created
     # If token missing or invalid, raise authentication error
     if not token:
@@ -318,6 +374,7 @@ def create_user(user: UserCreate, db: Session = Depends(get_db), token: str = De
         raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
     _require_admin(current_user)
     created = crud.create_user(db, username=user.username, password=user.password, role=user.role)
+    _audit(db, "user.create", current_user, entity="user", entity_id=created.id, detail={"username": user.username}, request=request)
     return created
 
 
@@ -326,7 +383,7 @@ def create_user(user: UserCreate, db: Session = Depends(get_db), token: str = De
 # ---------------------------------------------------------------------------
 
 @app.post("/api/ranges", response_model=NumberRangeRead)
-def create_range(range_in: NumberRangeCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def create_range(range_in: NumberRangeCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     nr = crud.create_number_range(
         db,
@@ -338,6 +395,7 @@ def create_range(range_in: NumberRangeCreate, db: Session = Depends(get_db), cur
         entry_times=range_in.entry_times,
         note=range_in.note,
     )
+    _audit(db, "range.create", current_user, entity="range", entity_id=nr.id, detail={"name": nr.name}, request=request)
     return nr
 
 
@@ -352,9 +410,9 @@ def get_range(range_id: int, db: Session = Depends(get_db), current_user: models
 
 
 @app.put("/api/ranges/{range_id}", response_model=NumberRangeRead)
-def update_range(range_id: int, payload: NumberRangeUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def update_range(range_id: int, payload: NumberRangeUpdate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
-    return crud.update_number_range(
+    updated = crud.update_number_range(
         db,
         range_id,
         name=payload.name,
@@ -365,22 +423,26 @@ def update_range(range_id: int, payload: NumberRangeUpdate, db: Session = Depend
         entry_times=payload.entry_times,
         note=payload.note,
     )
+    _audit(db, "range.update", current_user, entity="range", entity_id=updated.id, request=request)
+    return updated
 
 
 @app.delete("/api/ranges/{range_id}")
-def delete_range(range_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def delete_range(range_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     crud.delete_number_range(db, range_id)
+    _audit(db, "range.delete", current_user, entity="range", entity_id=range_id, request=request)
     return {"detail": "Nummernkreis gelöscht"}
 
 
 @app.post("/api/ranges/{range_id}/bands")
-def create_bands_for_range(range_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def create_bands_for_range(range_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     """Create all bands of the range that do not exist yet (server-side)."""
     _require_admin(current_user)
     created = crud.create_bands_for_range(db, range_id)
     nr = crud.get_number_range(db, range_id)
     total = crud.get_all_bands(db)
+    _audit(db, "range.create_bands", current_user, entity="range", entity_id=range_id, detail={"created": created}, request=request)
     return {
         "detail": f"{created} Bänder angelegt",
         "created": created,
@@ -408,9 +470,10 @@ def _band_read(band: models.Band) -> BandRead:
 
 
 @app.post("/api/bands", response_model=BandRead)
-def create_band(band_in: BandCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def create_band(band_in: BandCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     band = crud.create_band(db, band_in.number, band_in.range_id)
+    _audit(db, "band.create", current_user, entity="band", entity_id=band.id, detail={"number": band_in.number}, request=request)
     return _band_read(band)
 
 
@@ -425,46 +488,58 @@ def get_band(band_id: int, db: Session = Depends(get_db), current_user: models.U
 
 
 @app.post("/api/bands/{band_id}/issue", response_model=IssueRead)
-def issue_band(band_id: int, payload: IssueCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def issue_band(band_id: int, payload: IssueCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     person = None
     person_name = payload.person_name
     if payload.person_id is not None:
         person = crud.get_person(db, payload.person_id)
         person_name = person.full_name
     issue = crud.issue_band(db, band_id, current_user.id, person=person, person_name=person_name)
+    _audit(db, "band.issue", current_user, entity="band", entity_id=band_id, detail={"person_name": person_name}, request=request)
     return issue
 
 
 @app.post("/api/bands/{band_id}/return", response_model=IssueRead)
-def return_band(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def return_band(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     ret = crud.return_band(db, band_id, current_user.id)
+    _audit(db, "band.return", current_user, entity="band", entity_id=band_id, request=request)
     return ret
 
 
 @app.post("/api/bands/{band_id}/reserve", response_model=IssueRead)
-def reserve_band_endpoint(band_id: int, payload: ReserveCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def reserve_band_endpoint(band_id: int, payload: ReserveCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     person = crud.get_person(db, payload.person_id)
-    return crud.reserve_band(db, band_id, current_user.id, person)
+    issue = crud.reserve_band(db, band_id, current_user.id, person)
+    _audit(db, "band.reserve", current_user, entity="band", entity_id=band_id, detail={"person_name": person.full_name}, request=request)
+    return issue
 
 
 @app.post("/api/bands/{band_id}/cancel-reserve", response_model=IssueRead)
-def cancel_reserve_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    return crud.cancel_reserve(db, band_id, current_user.id)
+def cancel_reserve_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    ret = crud.cancel_reserve(db, band_id, current_user.id)
+    _audit(db, "band.cancel_reserve", current_user, entity="band", entity_id=band_id, request=request)
+    return ret
 
 
 @app.post("/api/bands/{band_id}/loss", response_model=IssueRead)
-def loss_band_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    return crud.lose_band(db, band_id, current_user.id)
+def loss_band_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    ret = crud.lose_band(db, band_id, current_user.id)
+    _audit(db, "band.loss", current_user, entity="band", entity_id=band_id, request=request)
+    return ret
 
 
 @app.post("/api/bands/{band_id}/restore", response_model=IssueRead)
-def restore_band_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    return crud.restore_band(db, band_id, current_user.id)
+def restore_band_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    ret = crud.restore_band(db, band_id, current_user.id)
+    _audit(db, "band.restore", current_user, entity="band", entity_id=band_id, request=request)
+    return ret
 
 
 @app.post("/api/bands/{band_id}/swap")
-def swap_band_endpoint(band_id: int, payload: SwapCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    return crud.swap_bands(db, band_id, payload.target_band_id, current_user.id)
+def swap_band_endpoint(band_id: int, payload: SwapCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    ret = crud.swap_bands(db, band_id, payload.target_band_id, current_user.id)
+    _audit(db, "band.swap", current_user, entity="band", entity_id=band_id, detail={"target_band_id": payload.target_band_id}, request=request)
+    return ret
 
 
 @app.get("/api/bands/{band_id}/history")
@@ -489,8 +564,9 @@ EXPORT_CSV_HEADER = [
 
 
 @app.get("/api/export")
-def export_endpoint(format: str = "json", db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def export_endpoint(request: Request, format: str = "json", db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     data = crud.generate_export_data(db)
+    _audit(db, "export", current_user, detail={"format": format}, request=request)
     if format == "csv":
         lines = [";".join(EXPORT_CSV_HEADER)]
         for row in data:
@@ -522,6 +598,91 @@ def first_setup_endpoint(db: Session = Depends(get_db)):
 
 
 # ---------------------------------------------------------------------------
+# Settings, audit log & health (Punkte 43, 44, 49)
+# ---------------------------------------------------------------------------
+
+def _is_secret_key(key: str) -> bool:
+    """Settings-Keys, deren Werte niemals im Klartext zurückgegeben werden
+    (z. B. „email.smtp_password“, „nextcloud.token“)."""
+    lowered = (key or "").lower()
+    return "password" in lowered or "token" in lowered
+
+
+def _mask_settings(values: dict) -> dict:
+    """Secrets werden als „***“ (gesetzt) bzw. ``None`` (nicht gesetzt) maskiert."""
+    return {
+        key: ("***" if _is_secret_key(key) and value not in (None, "") else value)
+        for key, value in values.items()
+    }
+
+
+@app.get("/api/settings")
+def get_settings(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Alle Einstellungen (Admin). Secrets werden maskiert zurückgegeben."""
+    _require_admin(current_user)
+    return _mask_settings(crud.get_all_settings(db))
+
+
+@app.put("/api/settings")
+def put_settings(payload: SettingUpdate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Einstellungen aktualisieren (Admin).
+
+    Konvention: leerer String = unverändert, ``None`` = leeren.
+    """
+    _require_admin(current_user)
+    updated = crud.update_settings(db, payload.settings)
+    changed = [key for key, value in payload.settings.items() if value != ""]
+    _audit(db, "settings.update", current_user, entity="settings", detail={"keys": changed}, request=request)
+    return _mask_settings(updated)
+
+
+@app.get("/api/audit-log", response_model=AuditLogPage)
+def audit_log_endpoint(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+    entity: str | None = None,
+    action: str | None = None,
+    user: str | None = None,
+    date_from: date | None = Query(None, alias="from"),
+    date_to: date | None = Query(None, alias="to"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """Audit-Log mit Filtern (Admin). Sortiert nach Zeit, absteigend."""
+    _require_admin(current_user)
+    page = crud.get_audit_log(
+        db,
+        entity=entity,
+        action=action,
+        user=user,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
+    return AuditLogPage(**page)
+
+
+@app.get("/healthz")
+def healthz_endpoint(db: Session = Depends(get_db)):
+    """Öffentlicher Health-Check (Punkt 49): Datenbank, Scheduler,
+    letzter Export, letztes Backup, API-Version."""
+    try:
+        db.execute(text("SELECT 1"))
+        db_status = "ok"
+    except Exception:
+        db_status = "error"
+    last_export = scheduler.LAST_EXPORT
+    return {
+        "db": db_status,
+        "scheduler": "running" if scheduler.RUNNING else "stopped",
+        "last_export": last_export.isoformat() + "Z" if last_export is not None else None,
+        "last_backup": None,
+        "version": app.version,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Startup – launch background export worker
 # ---------------------------------------------------------------------------
 
@@ -550,9 +711,9 @@ def get_person_endpoint(person_id: int, db: Session = Depends(get_db), current_u
 
 
 @app.post("/api/persons", response_model=PersonRead)
-def create_person_endpoint(person: PersonCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def create_person_endpoint(person: PersonCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
-    return crud.create_person(
+    created = crud.create_person(
         db,
         surname=person.surname,
         given_name=person.given_name,
@@ -563,12 +724,14 @@ def create_person_endpoint(person: PersonCreate, db: Session = Depends(get_db), 
         username=person.username,
         email=person.email,
     )
+    _audit(db, "person.create", current_user, entity="person", entity_id=created.id, detail={"name": created.full_name}, request=request)
+    return created
 
 
 @app.put("/api/persons/{person_id}", response_model=PersonRead)
-def update_person_endpoint(person_id: int, person: PersonUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def update_person_endpoint(person_id: int, person: PersonUpdate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
-    return crud.update_person(
+    updated = crud.update_person(
         db,
         person_id,
         surname=person.surname,
@@ -580,12 +743,15 @@ def update_person_endpoint(person_id: int, person: PersonUpdate, db: Session = D
         username=person.username,
         email=person.email,
     )
+    _audit(db, "person.update", current_user, entity="person", entity_id=updated.id, detail={"name": updated.full_name}, request=request)
+    return updated
 
 
 @app.delete("/api/persons/{person_id}")
-def delete_person_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def delete_person_endpoint(person_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     crud.delete_person(db, person_id)
+    _audit(db, "person.delete", current_user, entity="person", entity_id=person_id, request=request)
     return {"detail": "Person gelöscht"}
 
 
@@ -608,7 +774,7 @@ def person_history_endpoint(person_id: int, db: Session = Depends(get_db), curre
 
 
 @app.post("/api/persons/{person_id}/issue", response_model=IssueRead)
-def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     """Issue an available band to this person (band actions from the person view)."""
     person = crud.get_person(db, person_id)
     band = crud.get_band(db, payload.band_id)
@@ -619,6 +785,7 @@ def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, db
             detail=f"Band {band.number} ist nicht verfügbar (Status: {band.status})",
         )
     issue = crud.issue_band(db, band.id, current_user.id, person=person)
+    _audit(db, "band.issue", current_user, entity="band", entity_id=band.id, detail={"person_name": person.full_name}, request=request)
     return issue
 
 
@@ -643,9 +810,10 @@ def list_groups(db: Session = Depends(get_db), current_user: models.User = Depen
 
 
 @app.post("/api/groups", response_model=TrainingGroupRead)
-def create_group(group: TrainingGroupCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def create_group(group: TrainingGroupCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     created = crud.create_training_group(db, group.name)
+    _audit(db, "group.create", current_user, entity="group", entity_id=created.id, detail={"name": created.name}, request=request)
     return TrainingGroupRead(id=created.id, name=created.name, members=[])
 
 
@@ -663,31 +831,35 @@ def get_group(group_id: int, db: Session = Depends(get_db), current_user: models
 
 
 @app.put("/api/groups/{group_id}", response_model=TrainingGroupRead)
-def update_group(group_id: int, group: TrainingGroupCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def update_group(group_id: int, group: TrainingGroupCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     updated = crud.update_training_group(db, group_id, group.name)
+    _audit(db, "group.update", current_user, entity="group", entity_id=updated.id, detail={"name": updated.name}, request=request)
     return TrainingGroupRead(id=updated.id, name=updated.name, members=[])
 
 
 @app.delete("/api/groups/{group_id}")
-def delete_group(group_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def delete_group(group_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     crud.delete_training_group(db, group_id)
+    _audit(db, "group.delete", current_user, entity="group", entity_id=group_id, request=request)
     return {"detail": "Trainingsgruppe gelöscht"}
 
 
 @app.post("/api/groups/{group_id}/members", response_model=TrainingGroupMemberRead)
-def add_group_member(group_id: int, payload: TrainingGroupMemberCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def add_group_member(group_id: int, payload: TrainingGroupMemberCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     member = crud.add_group_member(db, group_id, payload.person_id)
     person = crud.get_person(db, member.person_id)
+    _audit(db, "group.member_add", current_user, entity="group", entity_id=group_id, detail={"person_id": payload.person_id, "person_name": person.full_name}, request=request)
     return TrainingGroupMemberRead(person_id=person.id, person_name=person.full_name)
 
 
 @app.delete("/api/groups/{group_id}/members/{person_id}")
-def remove_group_member(group_id: int, person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def remove_group_member(group_id: int, person_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     crud.remove_group_member(db, group_id, person_id)
+    _audit(db, "group.member_remove", current_user, entity="group", entity_id=group_id, detail={"person_id": person_id}, request=request)
     return {"detail": "Mitglied entfernt"}
 
 
@@ -857,7 +1029,7 @@ def _parse_json_rows(content: str):
 
 
 @app.post("/api/persons/import")
-def import_persons(file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def import_persons(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_admin(current_user)
     try:
         raw = file.file.read()
@@ -946,6 +1118,7 @@ def import_persons(file: UploadFile = File(...), db: Session = Depends(get_db), 
                 email=fields.get("email"),
             )
             created += 1
+        _audit(db, "person.import", current_user, entity="person", detail={"created": created, "updated": updated, "file": file.filename}, request=request)
         return {"detail": f"{created} Personen angelegt, {updated} aktualisiert"}
     except HTTPException:
         raise

@@ -5,7 +5,7 @@ import i18n from "../i18n/de.json";
 
 export default function Sidebar() {
   const location = useLocation();
-  const { logout } = useAuth();
+  const { logout, role } = useAuth();
   const [open, setOpen] = useState(false);
   const toggle = () => setOpen(!open);
 
@@ -31,6 +31,10 @@ export default function Sidebar() {
       children: [
         { label: i18n["settings.ranges"], to: "/settings" },
         { label: i18n["menu.users"], to: "/users" },
+        // Audit-Log ist nur für Admins sichtbar (Rolle aus /me, gecacht)
+        ...(role === "admin"
+          ? [{ label: i18n["menu.audit"], to: "/audit" }]
+          : []),
       ],
     },
     { label: i18n["menu.guide"], to: "/guide" },
