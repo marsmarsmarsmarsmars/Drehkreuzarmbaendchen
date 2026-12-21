@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { fetchBands, exportData } from "../services/api.ts";
+import { fetchBands, exportData, fetchHealthz } from "../services/api.ts";
 import BandTable from "./BandTable.jsx";
 import i18n from "../i18n/de.json";
 
@@ -7,6 +7,8 @@ export default function Dashboard() {
   const [bands, setBands] = useState([]);
   const [error, setError] = useState("");
   const [lastExport, setLastExport] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [healthError, setHealthError] = useState(false);
 
   const loadBands = useCallback(async () => {
     try {
@@ -20,6 +22,23 @@ export default function Dashboard() {
   useEffect(() => {
     loadBands();
   }, [loadBands]);
+
+  // Serverstatus (DB, Scheduler, letzter Export, Version) – alle 60 s aktualisieren
+  const loadHealth = useCallback(async () => {
+    try {
+      setHealth(await fetchHealthz());
+      setHealthError(false);
+    } catch {
+      // Health-Check ist nicht kritisch – nur Anzeige
+      setHealthError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHealth();
+    const timer = setInterval(loadHealth, 60000);
+    return () => clearInterval(timer);
+  }, [loadHealth]);
 
   const handleExport = async (format) => {
     try {
@@ -70,6 +89,40 @@ export default function Dashboard() {
       ) : (
         <BandTable bands={bands} onChanged={loadBands} />
       )}
+
+      {/* Serverstatus-Footer (Punkt 49) */}
+      <footer
+        id="dashboard-health"
+        className="mt-6 border-t border-moon-700 pt-3 text-sm text-moon-200"
+      >
+        {healthError ? (
+          <span>{i18n["health.unavailable"]}</span>
+        ) : health ? (
+          <span className="inline-flex flex-wrap gap-x-4 gap-y-1">
+            <span>
+              {i18n["health.db"]}:{" "}
+              {health.db === "ok"
+                ? i18n["health.db.ok"]
+                : i18n["health.db.error"]}
+            </span>
+            <span>
+              {i18n["health.scheduler"]}:{" "}
+              {health.scheduler === "running"
+                ? i18n["health.scheduler.running"]
+                : i18n["health.scheduler.stopped"]}
+            </span>
+            <span>
+              {i18n["health.lastExport"]}:{" "}
+              {health.last_export
+                ? new Date(health.last_export).toLocaleString("de-DE")
+                : i18n["health.lastExport.none"]}
+            </span>
+            <span>
+              {i18n["health.version"]}: {health.version}
+            </span>
+          </span>
+        ) : null}
+      </footer>
     </div>
   );
 }

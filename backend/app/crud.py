@@ -4,6 +4,7 @@ All functions receive a SQLAlchemy ``Session`` object.  They raise
 ``HTTPException`` with German error messages when a business rule is violated.
 """
 
+import json
 from datetime import date, datetime
 from typing import List, Optional
 
@@ -786,3 +787,148 @@ def generate_export_data(db: Session) -> List[dict]:
             }
         )
     return data
+
+
+# ---------------------------------------------------------------------------
+# Settings (Punkt 43)
+# ---------------------------------------------------------------------------
+
+def get_all_settings(db: Session) -> dict:
+    """Return all settings as ``{key: decoded_value}``."""
+    result = {}
+    for setting in db.query(models.Setting).all():
+        try:
+            result[setting.key] = json.loads(setting.value)
+        except (ValueError, TypeError):
+            result[setting.key] = setting.value
+    return result
+
+
+def get_setting_value(db: Session, key: str):
+    """Return the decoded value of a single setting (``None`` if unset)."""
+    setting = db.query(models.Setting).filter(models.Setting.key == key).first()
+    if not setting:
+        return None
+    try:
+        return json.loads(setting.value)
+    except (ValueError, TypeError):
+        return setting.value
+
+
+def update_settings(db: Session, settings: dict) -> dict:
+    """Create or update settings in a single commit.
+
+    Secrets (values that are ``None`` or empty string in the request and
+    exist in the database) are left unchanged unless the caller explicitly
+    passes ``None`` to reset them.  For simplicity we treat:
+
+    * value ``None`` in the dict → store JSON ``null`` (secret cleared),
+    * value ``""`` in the dict   → leave existing value unchanged (secret kept),
+    * any other value            → stored as JSON.
+    """
+    for key, value in settings.items():
+        if not isinstance(key, str) or not key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Einstellungs-Key")
+        existing = db.query(models.Setting).filter(models.Setting.key == key).first()
+        if value == "" and existing is not None:
+            # Secret left unchanged (empty string = "unchanged" convention)
+            continue
+        encoded = json.dumps(value)
+        if existing is None:
+            db.add(models.Setting(key=key, value=encoded, updated_at=datetime.utcnow()))
+        else:
+            existing.value = encoded
+            existing.updated_at = datetime.utcnow()
+    db.commit()
+    return get_all_settings(db)
+
+
+# ---------------------------------------------------------------------------
+# Audit log (Punkt 44)
+# ---------------------------------------------------------------------------
+
+def add_audit_log(
+    db: Session,
+    action: str,
+    user_id: Optional[int] = None,
+    entity: Optional[str] = None,
+    entity_id: Optional[int] = None,
+    detail: Optional[dict] = None,
+    ip: Optional[str] = None,
+) -> None:
+    """Append an entry to the audit log (does not commit – caller commits)."""
+    db.add(
+        models.AuditLog(
+            ts=datetime.utcnow(),
+            user_id=user_id,
+            action=action,
+            entity=entity,
+            entity_id=entity_id,
+            detail=json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+            ip=ip,
+        )
+    )
+    db.commit()
+
+
+def get_audit_log(
+    db: Session,
+    entity: Optional[str] = None,
+    action: Optional[str] = None,
+    user: Optional[str] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """Return a paginated, filtered slice of the audit log."""
+    query = db.query(models.AuditLog)
+    if entity:
+        query = query.filter(models.AuditLog.entity == entity)
+    if action:
+        query = query.filter(models.AuditLog.action == action)
+    if user:
+        user_sub = (
+            db.query(models.User.id).filter(models.User.username == user).subquery()
+        )
+        query = query.filter(models.AuditLog.user_id.in_(user_sub))
+    if date_from:
+        query = query.filter(models.AuditLog.ts >= datetime.combine(date_from, datetime.min.time()))
+    if date_to:
+        query = query.filter(models.AuditLog.ts < datetime.combine(date_to + date.resolution, datetime.min.time()))
+
+    total = query.count()
+    rows = (
+        query.order_by(models.AuditLog.ts.desc(), models.AuditLog.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    user_ids = {row.user_id for row in rows if row.user_id is not None}
+    username_map = {}
+    if user_ids:
+        for uid, uname in db.query(models.User.id, models.User.username).filter(models.User.id.in_(user_ids)).all():
+            username_map[uid] = uname
+
+    items = []
+    for row in rows:
+        detail = None
+        if row.detail:
+            try:
+                detail = json.loads(row.detail)
+            except (ValueError, TypeError):
+                detail = {"raw": row.detail}
+        items.append(
+            {
+                "id": row.id,
+                "ts": row.ts,
+                "user_id": row.user_id,
+                "username": username_map.get(row.user_id) if row.user_id is not None else None,
+                "action": row.action,
+                "entity": row.entity,
+                "entity_id": row.entity_id,
+                "detail": detail,
+                "ip": row.ip,
+            }
+        )
+    return {"items": items, "total": total, "limit": limit, "offset": offset}

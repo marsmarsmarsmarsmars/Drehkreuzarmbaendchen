@@ -22,6 +22,19 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 EXPORT_DIR = os.getenv("EXPORT_DIR", os.path.join(BASE_DIR, "export"))
 EXPORT_INTERVAL = timedelta(minutes=30)
 
+# Status for the public /healthz endpoint (item 49).
+RUNNING = False
+LAST_EXPORT: datetime | None = None
+
+
+def _export_interval(db: Session) -> timedelta:
+    """Export interval: settings value ``export.interval_minutes`` wins
+    over the default constant (Punkt 43)."""
+    minutes = crud.get_setting_value(db, "export.interval_minutes")
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and minutes > 0:
+        return timedelta(minutes=int(minutes))
+    return EXPORT_INTERVAL
+
 
 async def _export_task(db: Session) -> None:
     """Write JSON and CSV files based on current band status."""
@@ -63,6 +76,9 @@ async def _export_task(db: Session) -> None:
                 ]
             )
 
+    global LAST_EXPORT
+    LAST_EXPORT = datetime.utcnow()
+
 
 async def export_worker(db_factory) -> None:
     """Continuously monitor ``export_meta`` and trigger export when idle.
@@ -70,16 +86,22 @@ async def export_worker(db_factory) -> None:
     ``db_factory`` is a callable that returns a new ``Session`` (SQLAlchemy
     ``sessionmaker``).  Using a fresh session each loop avoids stale connections.
     """
-    while True:
-        await asyncio.sleep(60)  # check every minute
-        db: Session = db_factory()
-        try:
-            meta = db.query(models.ExportMeta).filter(models.ExportMeta.id == 1).first()
-            if meta and meta.last_change:
-                if datetime.utcnow() - meta.last_change >= EXPORT_INTERVAL:
-                    await _export_task(db)
-                    # reset timestamp so we don't export repeatedly
-                    meta.last_change = None
-                    db.commit()
-        finally:
-            db.close()
+    global RUNNING
+    RUNNING = True
+    try:
+        while True:
+            await asyncio.sleep(60)  # check every minute
+            db: Session = db_factory()
+            try:
+                meta = db.query(models.ExportMeta).filter(models.ExportMeta.id == 1).first()
+                if meta and meta.last_change:
+                    interval = _export_interval(db)
+                    if datetime.utcnow() - meta.last_change >= interval:
+                        await _export_task(db)
+                        # reset timestamp so we don't export repeatedly
+                        meta.last_change = None
+                        db.commit()
+            finally:
+                db.close()
+    finally:
+        RUNNING = False

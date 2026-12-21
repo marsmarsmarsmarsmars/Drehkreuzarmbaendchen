@@ -25,6 +25,7 @@ from sqlalchemy import (
     Column,
     Integer,
     String,
+    Text,
     Date,
     DateTime,
     ForeignKey,
@@ -176,6 +177,27 @@ class ExportMeta(Base):
     last_change = Column(DateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("id", name="uq_export_meta_id"),)
+
+
+class Setting(Base):
+    """Key/value settings stored as JSON text (item 43)."""
+    __tablename__ = "settings"
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=False)  # JSON-encoded
+    updated_at = Column(DateTime, nullable=True)
+
+
+class AuditLog(Base):
+    """Audit trail for logins and all CUD operations (item 44)."""
+    __tablename__ = "audit_log"
+    id = Column(Integer, primary_key=True, index=True)
+    ts = Column(DateTime, nullable=False, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    action = Column(String, nullable=False, index=True)
+    entity = Column(String, nullable=True)
+    entity_id = Column(Integer, nullable=True)
+    detail = Column(Text, nullable=True)  # JSON-encoded
+    ip = Column(String, nullable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -371,3 +393,39 @@ class TrainingGroupRead(BaseModel):
     id: int
     name: str
     members: List[TrainingGroupMemberRead] = []
+
+
+# ---------------------------------------------------------------------------
+# Settings (item 43)
+# ---------------------------------------------------------------------------
+
+class SettingUpdate(BaseModel):
+    """PUT body for /api/settings – a flat mapping ``key -> value``.
+
+    Secrets (e.g. SMTP password, Nextcloud token): an empty string means
+    "leave unchanged", ``None`` means "reset to empty".
+    """
+    settings: dict = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Audit log (item 44)
+# ---------------------------------------------------------------------------
+
+class AuditLogRead(BaseModel):
+    id: int
+    ts: datetime
+    user_id: Optional[int] = None
+    username: Optional[str] = None
+    action: str
+    entity: Optional[str] = None
+    entity_id: Optional[int] = None
+    detail: Optional[dict] = None
+    ip: Optional[str] = None
+
+
+class AuditLogPage(BaseModel):
+    items: List[AuditLogRead]
+    total: int
+    limit: int
+    offset: int

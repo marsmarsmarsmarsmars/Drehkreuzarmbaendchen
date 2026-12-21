@@ -43,6 +43,10 @@ export function useAuth() {
     };
   }, []);
   const token = localStorage.getItem("access_token");
+  // Rolle wird nach dem Login via GET /me im localStorage gecacht, damit die
+  // UI (Sidebar, /settings-Gruppen, /audit) admin-only Bereiche zeigen kann,
+  // ohne pro Render einen Request zu machen.
+  const role = localStorage.getItem("me_role");
 
   const login = async (username: string, password: string) => {
     const form = new URLSearchParams();
@@ -53,15 +57,30 @@ export function useAuth() {
     });
     const access_token = response.data.access_token;
     localStorage.setItem("access_token", access_token);
+    try {
+      const me = await fetchMe();
+      localStorage.setItem("me_username", me.username);
+      localStorage.setItem("me_role", me.role);
+    } catch {
+      // Profil laden ist optional – ohne Rolle bleibt die UI eingeschränkt
+    }
     emitAuthChange();
   };
 
-  const logout = () => {
+  const logout = async () => {
+    try {
+      await logoutApi();
+    } catch {
+      // Server-Logout (Audit-Log) ist nur der Bestätigungshalb –
+      // lokal wird immer abgemeldet
+    }
     localStorage.removeItem("access_token");
+    localStorage.removeItem("me_username");
+    localStorage.removeItem("me_role");
     emitAuthChange();
   };
 
-  return { token, login, logout };
+  return { token, role, login, logout };
 }
 
 // ---------------------------------------------------------------------------
@@ -255,4 +274,91 @@ export const addGroupMember = async (groupId: number, personId: number) => {
 
 export const removeGroupMember = async (groupId: number, personId: number) => {
   await api.delete(`/groups/${groupId}/members/${personId}`);
+};
+
+// ---- Me / Logout --------------------------------------------------------------
+export type MeInfo = { username: string; role: string };
+
+export const fetchMe = async () => {
+  const res = await api.get("/me");
+  return res.data as MeInfo;
+};
+
+/** Server-seitiges Logout (protokolliert den Abgang im Audit-Log). */
+export const logoutApi = async () => {
+  await api.post("/logout");
+};
+
+// ---- Settings (Punkt 43) -------------------------------------------------------
+// Flaches Key-Value-Mapping. Secrets kommen maskiert zurück („***“ = gesetzt).
+// Konvention beim Speichern: leerer String = unverändert, null = leeren.
+export type SettingsMap = Record<string, string | number | boolean | null>;
+
+export const fetchSettings = async () => {
+  const res = await api.get("/settings");
+  return res.data as SettingsMap;
+};
+
+export const updateSettings = async (settings: SettingsMap) => {
+  const res = await api.put("/settings", { settings });
+  return res.data as SettingsMap;
+};
+
+// ---- Audit log (Punkt 44) --------------------------------------------------------
+export type AuditLogEntry = {
+  id: number;
+  ts: string;
+  user_id: number | null;
+  username: string | null;
+  action: string;
+  entity: string | null;
+  entity_id: number | null;
+  detail: Record<string, unknown> | null;
+  ip: string | null;
+};
+
+export type AuditLogPage = {
+  items: AuditLogEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type AuditLogFilter = {
+  entity?: string;
+  action?: string;
+  user?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export const fetchAuditLog = async (filter: AuditLogFilter = {}) => {
+  const params: Record<string, string | number> = {
+    limit: filter.limit ?? 50,
+    offset: filter.offset ?? 0,
+  };
+  if (filter.entity) params.entity = filter.entity;
+  if (filter.action) params.action = filter.action;
+  if (filter.user) params.user = filter.user;
+  if (filter.from) params.from = filter.from;
+  if (filter.to) params.to = filter.to;
+  const res = await api.get("/audit-log", { params });
+  return res.data as AuditLogPage;
+};
+
+// ---- Health (Punkt 49) ------------------------------------------------------------
+export type HealthInfo = {
+  db: "ok" | "error";
+  scheduler: "running" | "stopped";
+  last_export: string | null;
+  last_backup: string | null;
+  version: string;
+};
+
+/** Öffentlicher Health-Check – lebt bewusst außerhalb des /api-Präfixes. */
+export const fetchHealthz = async () => {
+  const res = await api.get("/healthz", { baseURL: "" });
+  return res.data as HealthInfo;
 };

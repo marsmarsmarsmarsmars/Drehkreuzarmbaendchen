@@ -15,10 +15,11 @@ import PersonEdit from "./components/PersonEdit.jsx";
 import UsersList from "./components/UsersList.jsx";
 import UserCreate from "./components/UserCreate.jsx";
 import UserEdit from "./components/UserEdit.jsx";
+import AuditLog from "./components/AuditLog.jsx";
 import { useAuth } from "./services/api.ts";
 
 export default function App() {
-  const { token } = useAuth();
+  const { token, role } = useAuth();
 
   return (
     <div className="flex h-screen">
@@ -37,6 +38,16 @@ export default function App() {
           <Route path="/people/:personId/edit" element={token ? <PersonEdit /> : <Navigate to="/login" replace />} />
           <Route path="/groups" element={token ? <Groups /> : <Navigate to="/login" replace />} />
           <Route path="/settings" element={token ? <Settings /> : <Navigate to="/login" replace />} />
+          <Route
+            path="/audit"
+            element={
+              token && role === "admin" ? (
+                <AuditLog />
+              ) : (
+                <Navigate to={token ? "/dashboard" : "/login"} replace />
+              )
+            }
+          />
           <Route path="/users" element={token ? <UsersList /> : <Navigate to="/login" replace />} />
           <Route path="/users/create" element={token ? <UserCreate /> : <Navigate to="/login" replace />} />
           <Route path="/users/:userId/edit" element={token ? <UserEdit /> : <Navigate to="/login" replace />} />
