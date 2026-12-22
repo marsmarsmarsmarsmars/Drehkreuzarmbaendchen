@@ -15,29 +15,41 @@ export default function Sidebar() {
   }
 
   const menuItems = [
-    { label: i18n["menu.bands"], to: "/bands" },
-    {
-      label: i18n["menu.people"],
-      to: "/people",
-      children: [
-        { label: i18n["menu.people.create"], to: "/people/create" },
-        { label: i18n["menu.people.import"], to: "/people/import" },
-      ],
-    },
-    { label: i18n["menu.groups"], to: "/groups" },
-    {
-      label: i18n["menu.settings"],
-      to: "/settings",
-      children: [
-        { label: i18n["settings.ranges"], to: "/settings" },
-        { label: i18n["menu.users"], to: "/users" },
-        // Audit-Log ist nur für Admins sichtbar (Rolle aus /me, gecacht)
-        ...(role === "admin"
-          ? [{ label: i18n["menu.audit"], to: "/audit" }]
-          : []),
-      ],
-    },
-    { label: i18n["menu.guide"], to: "/guide" },
+    // Rolle „selfservice“ (Punkt 10): nur die eigene Band-Ansicht,
+    // Anleitung und Abmeldung – keine Verwaltungsbereiche.
+    ...(role === "selfservice"
+      ? [
+          { label: i18n["menu.selfservice"], to: "/selfservice" },
+          { label: i18n["menu.guide"], to: "/guide" },
+        ]
+      : [
+          { label: i18n["menu.bands"], to: "/bands" },
+          {
+            label: i18n["menu.people"],
+            to: "/people",
+            // readonly darf nur lesen: Anlegen/Import ausblenden
+            children:
+              role === "readonly"
+                ? []
+                : [
+                    { label: i18n["menu.people.create"], to: "/people/create" },
+                    { label: i18n["menu.people.import"], to: "/people/import" },
+                  ],
+          },
+          { label: i18n["menu.groups"], to: "/groups" },
+          {
+            label: i18n["menu.settings"],
+            to: "/settings",
+            children: [
+              { label: i18n["settings.ranges"], to: "/settings" },
+              // Benutzerverwaltung und Audit-Log sind admin-only (Rolle aus
+              // /me, gecacht; das Backend erzwingt es zusätzlich)
+              ...(role === "admin" ? [{ label: i18n["menu.users"], to: "/users" }] : []),
+              ...(role === "admin" ? [{ label: i18n["menu.audit"], to: "/audit" }] : []),
+            ],
+          },
+          { label: i18n["menu.guide"], to: "/guide" },
+        ]),
   ];
 
   return (

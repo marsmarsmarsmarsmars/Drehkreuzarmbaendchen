@@ -4,7 +4,9 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 
 ## Features
 
-* Mehrbenutzer‑Login (Benutzername / Passwort) mit JWT‑Authentifizierung (Rollen: Admin / User)
+* Mehrbenutzer‑Login (Benutzername / Passwort) mit JWT‑Authentifizierung; Rollen **Admin / Mitarbeiter (staff) / Nur‑Lesen (readonly) / Selbstbedienung (selfservice)** – die Legacy‑Rolle „user" wird automatisch zu „staff" migriert
+* Zwei‑Faktor‑Authentisierung (TOTP) mit QR‑Code‑Einrichtung; für Admins per Einstellung verpflichtbar
+* Anmeldung per **OAuth 2.0 / OpenID Connect** (generisch konfigurierbar, u. a. DLRG‑IAM/Keycloak, Google, Microsoft)
 * Verwaltung von Nummernkreisen (Von–Bis plus Name, Farbe, Gültig‑bis, Einlasszeiten, Notiz) und einzelnen Bändern
 * Band‑Status: verfügbar, reserviert, ausgegeben, verloren
 * Ausgabe (`ISSUE`) und Rücknahme (`RETURN`) mit vollständiger Protokollierung
@@ -317,6 +319,33 @@ Das Frontend ist eine installierbare Progressive Web App: Manifest, Icons (192/5
 3. Das App‑Icon erscheint auf dem Startbildschirm; die App startet vollbild ohne Browser‑Oberfläche.
 
 Der Service Worker cacht die statischen Assets der App‑Shell, damit die Oberfläche auch bei schwachem Netz sofort startet; Daten werden dabei immer direkt vom Server geladen (API‑Requests werden nie aus dem Cache bedient).
+
+## Sicherheit & Rollen
+
+### Rollen (Admin / Mitarbeiter / Nur‑Lesen / Selbstbedienung)
+* **Admin:** alles – Benutzerverwaltung, Einstellungen, Audit‑Log, Nummernkreise, Gruppen, Personen löschen.
+* **Mitarbeiter (`staff`):** Tresen‑Workflows (Ausgabe, Rückgabe, Reservierung, Verlust, Tausch), Personen anlegen/bearbeiten, Personen‑Import. Kein Löschen, keine Benutzerverwaltung/Einstellungen.
+* **Nur‑Lesen (`readonly`):** alle `GET`‑Endpunkte, keine Schreib‑Aktionen (das Backend erzwingt `403`, die UI blendet die Aktionen aus).
+* **Selbstbedienung (`selfservice`):** sieht ausschließlich die eigene Person und die eigenen Bändchen (Ansicht „Mein Band"). Die Verbindung zur Benutzerverwaltung ist **optional** und erfolgt über den **Account‑Namen**: ist in den Personen ein Eintrag mit passendem Benutzernamen (DLRG‑Account, case‑insensitive) vorhanden, gilt die Verknüpfung. Fremde Personen, das volle Band‑Verzeichnis und der Export sind für diese Rolle gesperrt (`403`).
+* Bestehende Konten mit der Legacy‑Rolle „user" werden beim Serverstart automatisch zu „staff" migriert – kein Eingriff nötig.
+
+### Zwei‑Faktor‑Authentisierung (TOTP)
+1. **Einstellung → Sicherheit:** „Zwei‑Faktor‑Authentisierung (TOTP) für Admins verpflichtend" aktivieren – danach müssen sich Admins beim ersten Login eine Authenticator‑App einrichten (QR‑Code wird beim Login direkt angezeigt).
+2. **Authenticator‑App:** TOTP-Secret per QR‑Code einscannen (alle gängigen Apps: FreeOTP, Aegis, Google Authenticator …).
+3. **Wiederherstellung:** Ein Admin kann die 2FA eines Nutzers in der Benutzerverwaltung wieder deaktivieren („2FA deaktivieren") – z. B. bei verlorenem Gerät.
+4. Ohne aktivierte Admin‑Pflicht kann 2FA jederzeit pro Nutzer aktiv sein; der Login verlangt dann einen 6‑stelligen Code (Totp‑Schritt im Login‑Dialog).
+
+### Anmeldung per OAuth 2.0 / OpenID Connect (SSO)
+Die App ist ein generischer OIDC‑Client (Authorization Code + PKCE S256). Konfiguration im **Einstellungscenter → „OIDC‑Anmeldung"** (Issuer, Client‑ID, optional Client‑Geheimnis, Scopes, Redirect‑URL). Voreinstellungen (Presets) für DLRG (Keycloak), Google und Microsoft füllen die Issuer‑Adresse vor.
+
+**DLRG‑IAM (Keycloak) nutzen:**
+1. Client beantragen: Im DLRG‑Wiki („OpenID Connect und OAuth 2.0") gibt es den Antrag über **Hilfe & Support (IAM)** – nötig sind EDV‑Nummer der Gliederung, Client‑Name, Client‑Typ („Regular Web Application") und die Redirect‑URL (TLS erforderlich in Produktion).
+2. Nach Prüfung erhält die Gliederung **Client‑ID** (und ggf. Client‑Geheimnis bzw. PKCE‑Hinweis) per Mail.
+3. Im Einstellungscenter eintragen: Preset „DLRG (Keycloak)" (Issuer `https://iam.dlrg.net/auth/realms/master`), Client‑ID/‑Geheimnis, Scopes `openid profile email`.
+4. **Rollen bei SSO:** Neue OAuth‑Konten erhalten die Rolle **Selbstbedienung (`selfservice`)**, wenn der Account‑Name bereits als Person hinterlegt ist (Verknüpfung über `Person.username` ↔ Benutzername), andernfalls **Mitarbeiter (`staff`)**. **Admin** wird nur, wer E‑Mail oder Account‑Name in „Admin‑Identen" (Einstellungscenter → OIDC) eingetragen hat. Die Admin‑Anlage bei der Ersteinrichtung funktioniert weiterhin wie bisher.
+5. **Nachträglich auf OAuth umstellen:** Ein per Passwort angelegtes Konto wird beim ersten Anmelden über den Anbieter automatisch über den **Account‑Namen** (Benutzername) verknüpft; der Passwort‑Login bleibt danach weiterhin möglich.
+
+Die Rückkehr zum Frontend läuft über ein kurzlebiges HttpOnly‑Cookie, das einmalig gegen ein vollwertiges JWT getauscht wird; der Provider wird dabei nie im Browser selbst gespeichert.
 
 ---
 

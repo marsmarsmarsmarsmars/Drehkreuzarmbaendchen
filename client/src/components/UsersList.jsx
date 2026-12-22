@@ -1,21 +1,22 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../services/api.ts";
+import { api, totpDisableUser } from "../services/api.ts";
 import i18n from "../i18n/de.json";
 
 export default function UsersList() {
   const [users, setUsers] = useState([]);
   const [error, setError] = useState(null);
 
+  const loadUsers = async () => {
+    try {
+      const resp = await api.get("/users");
+      setUsers(resp.data);
+    } catch (e) {
+      setError(e.response?.data?.detail || i18n["users.loadError"]);
+    }
+  };
+
   useEffect(() => {
-    const loadUsers = async () => {
-      try {
-        const resp = await api.get("/users");
-        setUsers(resp.data);
-      } catch (e) {
-        setError(e.response?.data?.detail || i18n["users.loadError"]);
-      }
-    };
     loadUsers();
   }, []);
 
@@ -29,7 +30,28 @@ export default function UsersList() {
     }
   };
 
-  const roleLabel = (role) => (role === "admin" ? i18n["role.admin"] : i18n["role.user"]);
+  const disableTotp = async (id) => {
+    if (!window.confirm(i18n["users.totp.disable"] + "?")) return;
+    try {
+      await totpDisableUser(id);
+      setUsers((current) =>
+        current.map((u) => (u.id === id ? { ...u, totp_enabled: false } : u)),
+      );
+      alert(i18n["users.totp.disabled"]);
+    } catch (e) {
+      alert(e.response?.data?.detail || i18n["users.deleteError"]);
+    }
+  };
+
+  // Runde 2 (Punkt 10): admin / staff (Mitarbeiter) / readonly (Nur-Lesen) /
+  // selfservice (Selbstbedienung); Legacy-Wert "user" wird backendseitig zu
+  // "staff" normalisiert.
+  const roleLabel = (role) => {
+    if (role === "admin") return i18n["role.admin"];
+    if (role === "readonly") return i18n["role.readonly"];
+    if (role === "selfservice") return i18n["role.selfservice"];
+    return i18n["role.staff"];
+  };
 
   return (
     <div className="p-4">
@@ -42,6 +64,7 @@ export default function UsersList() {
             <th className="p-2 border">{i18n["users.column.id"]}</th>
             <th className="p-2 border">{i18n["users.column.username"]}</th>
             <th className="p-2 border">{i18n["users.column.role"]}</th>
+            <th className="p-2 border">{i18n["users.column.totp"]}</th>
             <th className="p-2 border">{i18n["users.column.actions"]}</th>
           </tr>
         </thead>
@@ -51,8 +74,14 @@ export default function UsersList() {
               <td className="p-2 border">{u.id}</td>
               <td className="p-2 border">{u.username}</td>
               <td className="p-2 border">{roleLabel(u.role)}</td>
+              <td className="p-2 border" id={`user-totp-${u.id}`}>
+                {u.totp_enabled ? i18n["users.totp.enabled"] : "–"}
+              </td>
               <td className="p-2 border space-x-2">
                 <Link to={`/users/${u.id}/edit`} className="text-blue-500 hover:underline">{i18n["users.edit"]}</Link>
+                {u.totp_enabled && (
+                  <button onClick={() => disableTotp(u.id)} className="text-orange-500 hover:underline">{i18n["users.totp.disable"]}</button>
+                )}
                 <button onClick={() => deleteUser(u.id)} className="text-red-500 hover:underline">{i18n["users.delete"]}</button>
               </td>
             </tr>

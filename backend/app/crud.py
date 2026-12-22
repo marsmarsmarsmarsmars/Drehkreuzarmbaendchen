@@ -9,6 +9,7 @@ from datetime import date, datetime
 from typing import List, Optional
 
 from fastapi import HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from . import models, auth
@@ -23,7 +24,20 @@ BAND_LOST = "verlust"
 # User handling
 # ---------------------------------------------------------------------------
 
-def create_user(db: Session, username: str, password: str, role: str = "user") -> models.User:
+def normalize_role(role: str) -> str:
+    """Rollen-Werte normalisieren (Punkt 10).
+
+    Der Legacy-Wert ``"user"`` (bis Runde 2 einzige Nicht-Admin-Rolle)
+    wird auf ``"staff"`` abgebildet; unbekannte Werte fallen auf ``"staff"``
+    zurück, damit keine ungültige Rolle in der DB landet.
+    """
+    role = (role or "").strip().lower()
+    if role in ("admin", "staff", "readonly", "selfservice"):
+        return role
+    return "staff"
+
+
+def create_user(db: Session, username: str, password: str, role: str = "staff") -> models.User:
     existing = db.query(models.User).filter(models.User.username == username).first()
     if existing:
         raise HTTPException(
@@ -31,7 +45,7 @@ def create_user(db: Session, username: str, password: str, role: str = "user") -
             detail="Benutzername bereits vergeben",
         )
     password_hash = auth.get_password_hash(password)
-    user = models.User(username=username, password_hash=password_hash, role=role)
+    user = models.User(username=username, password_hash=password_hash, role=normalize_role(role))
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -49,6 +63,10 @@ def get_user(db: Session, user_id: int) -> models.User:
     return user
 
 
+def get_user_by_username(db: Session, username: str) -> Optional[models.User]:
+    return db.query(models.User).filter(models.User.username == username).first()
+
+
 def update_user(db: Session, user_id: int, username: Optional[str] = None, password: Optional[str] = None, role: Optional[str] = None) -> models.User:
     user = get_user(db, user_id)
     if username:
@@ -56,7 +74,7 @@ def update_user(db: Session, user_id: int, username: Optional[str] = None, passw
     if password:
         user.password_hash = auth.get_password_hash(password)
     if role:
-        user.role = role
+        user.role = normalize_role(role)
     db.commit()
     db.refresh(user)
     return user
@@ -64,8 +82,20 @@ def update_user(db: Session, user_id: int, username: Optional[str] = None, passw
 
 def delete_user(db: Session, user_id: int) -> None:
     user = get_user(db, user_id)
+    # Verknüpfte externe Identitäten (Punkt 8) erst entfernen, sonst
+    # zeigen UserIdentity-Zeilen ins Leere.
+    db.query(models.UserIdentity).filter(models.UserIdentity.user_id == user_id).delete()
     db.delete(user)
     db.commit()
+
+
+def set_totp_secret(db: Session, user_id: int, secret: Optional[str]) -> models.User:
+    """TOTP-Secret setzen (``None`` = deaktivieren; Punkt 9)."""
+    user = get_user(db, user_id)
+    user.totp_secret = secret
+    db.commit()
+    db.refresh(user)
+    return user
 
 
 def authenticate_user(db: Session, username: str, password: str) -> Optional[models.User]:
@@ -75,6 +105,62 @@ def authenticate_user(db: Session, username: str, password: str) -> Optional[mod
     if not auth.verify_password(password, user.password_hash):
         return None
     return user
+
+
+# ---------------------------------------------------------------------------
+# Externe Identitäten (OIDC-Login, Punkt 8)
+# ---------------------------------------------------------------------------
+
+def get_identity(db: Session, provider: str, subject: str) -> Optional[models.UserIdentity]:
+    return (
+        db.query(models.UserIdentity)
+        .filter(
+            models.UserIdentity.provider == provider,
+            models.UserIdentity.subject == subject,
+        )
+        .first()
+    )
+
+
+def find_user_by_identity(db: Session, provider: str, subject: str, email: Optional[str], username: Optional[str]) -> Optional[models.User]:
+    """Bestehenden lokalen Nutzer zu einer externen Identität finden.
+
+    Reihenfolge: bereits verknüpfte Identität (provider+subject) →
+    Username-Treffer (DLRG-Account-Name ↔ lokaler Username, exakt).
+    Der lokale User hat keine E-Mail-Spalte, deshalb wird nicht über
+    E-Mail verknüpft; die E-Mail der externen Identität wird nur
+    protokolliert (UserIdentity.email) und für die Admin-Liste
+    (``oidc.admin_idents``) ausgewertet.
+    """
+    identity = get_identity(db, provider, subject)
+    if identity is not None:
+        try:
+            return get_user(db, identity.user_id)
+        except HTTPException:
+            pass
+    if username:
+        user = (
+            db.query(models.User)
+            .filter(models.User.username == username)
+            .first()
+        )
+        if user is not None:
+            return user
+    return None
+
+
+def create_identity(db: Session, user_id: int, provider: str, subject: str, email: Optional[str]) -> models.UserIdentity:
+    identity = get_identity(db, provider, subject)
+    if identity is None:
+        identity = models.UserIdentity(user_id=user_id, provider=provider, subject=subject, email=email)
+        db.add(identity)
+        db.commit()
+        db.refresh(identity)
+    elif email and not identity.email:
+        identity.email = email
+        db.commit()
+        db.refresh(identity)
+    return identity
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +674,24 @@ def get_person(db: Session, person_id: int) -> models.Person:
 
 def get_person_by_uid(db: Session, uid: str) -> Optional[models.Person]:
     return db.query(models.Person).filter(models.Person.uid == uid).first()
+
+
+def find_person_by_username(db: Session, username: Optional[str]) -> Optional[models.Person]:
+    """Person zum Benutzernamen finden (optionale Verbindung zwischen
+    Benutzerverwaltung und Personen, Stichwort „Account-Name“).
+
+    Verknüpfung für die Rolle ``selfservice`` und für OAuth-Neuanlagen:
+    ``Person.username`` (DLRG-Account) wird case-insensitive mit dem
+    Benutzernamen verglichen.
+    """
+    username = (username or "").strip()
+    if not username:
+        return None
+    return (
+        db.query(models.Person)
+        .filter(func.lower(models.Person.username) == username.lower())
+        .first()
+    )
 
 
 def update_person(

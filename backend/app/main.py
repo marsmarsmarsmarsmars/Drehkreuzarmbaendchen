@@ -9,21 +9,24 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import os
+import re
+import secrets
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Generator
 
 import jwt
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import auth, crud, i18n, models, scheduler
+from . import auth, crud, i18n, models, oidc, scheduler, totp
 from .models import (
     AuditLogPage,
     AuditLogRead,
@@ -42,6 +45,10 @@ from .models import (
     SettingUpdate,
     SwapCreate,
     Token,
+    TotpCode,
+    TotpEnrollOut,
+    TotpEnrollStart,
+    TotpEnrollConfirm,
     TrainingGroupCreate,
     TrainingGroupMemberCreate,
     TrainingGroupMemberRead,
@@ -56,6 +63,8 @@ os.makedirs(DATA_DIR, exist_ok=True)
 SQLITE_PATH = os.path.join(BASE_DIR, "data", "data.db")
 engine = create_engine(f"sqlite:///" + SQLITE_PATH, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+logger = logging.getLogger(__name__)
 
 # Create tables if they do not exist yet
 models.Base.metadata.create_all(bind=engine)
@@ -207,6 +216,15 @@ def _apply_migration() -> None:
             if conn.execute(text("SELECT 1 FROM export_meta WHERE id = 1")).first() is None:
                 conn.execute(text("INSERT INTO export_meta (id, last_change) VALUES (1, NULL)"))
 
+        # ---- users (Runde 2: Punkt 9 TOTP, Punkt 10 Rollen) -------------------
+        if "users" in tables:
+            cols = columns("users")
+            if "totp_secret" not in cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN totp_secret VARCHAR"))
+            # Punkt 10: Legacy-Rolle "user" wird einmalig auf "staff"
+            # geschrieben (idempotent, läuft bei jedem Start).
+            conn.execute(text("UPDATE users SET role = 'staff' WHERE role = 'user'"))
+
 
 _apply_migration()
 
@@ -237,6 +255,31 @@ def get_db() -> Generator[Session, None, None]:
 def _require_admin(current_user: models.User) -> None:
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Diese Aktion ist nur für Admins erlaubt")
+
+
+def _require_write_access(current_user: models.User) -> None:
+    """Schreib-Endpunkte (Punkt 10): admin und staff dürfen schreiben,
+    readonly und selfservice sind auf Lese-Endpunkte beschränkt."""
+    if current_user.role not in ("admin", "staff"):
+        raise HTTPException(
+            status_code=403,
+            detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt",
+        )
+
+
+def _own_person(db: Session, current_user: models.User) -> models.Person | None:
+    """Mit der Rolle ``selfservice`` verknüpfte Person (Account-Name ==
+    Benutzername, case-insensitive). Für alle anderen Rollen ``None``."""
+    if current_user.role != "selfservice":
+        return None
+    return crud.find_person_by_username(db, current_user.username)
+
+
+def _require_own_person(db: Session, current_user: models.User, person_id: int) -> None:
+    """selfservice darf nur die eigene Person einsehen (Punkt 10/35)."""
+    own = _own_person(db, current_user)
+    if current_user.role == "selfservice" and (own is None or own.id != person_id):
+        raise HTTPException(status_code=403, detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt")
 
 
 def _client_ip(request: Request | None) -> str | None:
@@ -287,8 +330,31 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
             headers={"WWW-Authenticate": "Bearer"},
         )
     _audit(db, "login", user, request=request)
+    # Punkt 9 (TOTP): Hat der Nutzer ein Secret, wird nur ein kurzlebiges
+    # Pending-Token ausgestellt; das echte Access-Token gibt
+    # POST /api/login/totp nach Prüfung des 6-stelligen Codes.
+    if user.totp_secret:
+        pending_token = auth.create_access_token(
+            data={"sub": user.username, "purpose": "totp"},
+            expires_delta=timedelta(minutes=10),
+        )
+        return Token(access_token="", pending_token=pending_token, totp_required=True)
+    # Punkt 9: Admin-Pflicht (Setting security.totp_admin_required) – ein
+    # Admin ohne TOTP-Secret muss es im Anschluss einrichten.
+    if _totp_required_for_admin(db) and user.role == "admin":
+        pending_token = auth.create_access_token(
+            data={"sub": user.username, "purpose": "totp"},
+            expires_delta=timedelta(minutes=10),
+        )
+        return Token(access_token="", pending_token=pending_token, totp_setup_required=True)
     access_token = auth.create_access_token(data={"sub": user.username})
     return Token(access_token=access_token)
+
+
+def _totp_required_for_admin(db: Session) -> bool:
+    """Setting ``security.totp_admin_required`` (Default: false)."""
+    value = crud.get_setting_value(db, "security.totp_admin_required")
+    return value is True or str(value).lower() == "true"
 
 
 # ---------------------------------------------------------------------------
@@ -302,10 +368,29 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     try:
         payload = jwt.decode(token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
         username: str = payload.get("sub")
-        if username is None:
+        # Pending-/Zwischen-Tokens (TOTP, OAuth-Exchange) sind keine
+        # vollwertigen Access-Tokens (Punkt 8/9).
+        if username is None or payload.get("purpose") is not None:
             raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    user = db.query(models.User).filter(models.User.username == username).first()
+    if user is None:
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["user_not_found"])
+    return user
+
+
+def _user_from_pending_token(pending_token: str, db: Session) -> models.User:
+    """Nutzer zu einem TOTP-Pending-Token ermitteln (Punkt 9)."""
+    try:
+        payload = jwt.decode(pending_token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
+    except Exception:
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    if payload.get("purpose") != "totp":
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    username = payload.get("sub")
     user = db.query(models.User).filter(models.User.username == username).first()
     if user is None:
         raise HTTPException(status_code=401, detail=i18n.MESSAGES["user_not_found"])
@@ -324,6 +409,251 @@ def logout_endpoint(request: Request, db: Session = Depends(get_db), current_use
     # (Punkt 14) und bestätigt es an den Client.
     _audit(db, "logout", current_user, request=request)
     return {"detail": "Abgemeldet"}
+
+
+# ---------------------------------------------------------------------------
+# Zwei-Faktor-Authentisierung per TOTP (Punkt 9)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/login/totp", response_model=Token)
+def login_totp_endpoint(payload: TotpCode, request: Request, db: Session = Depends(get_db)):
+    """Zweiter Login-Schritt: 6-stelligen TOTP-Code prüfen."""
+    user = _user_from_pending_token(payload.pending_token, db)
+    if not user.totp_secret:
+        raise HTTPException(status_code=400, detail="Für diesen Nutzer ist keine Zwei-Faktor-Authentisierung aktiv")
+    if not totp.verify_code(user.totp_secret, payload.code):
+        _audit(db, "login_failed", user, detail={"totp": True}, request=request)
+        raise HTTPException(status_code=401, detail="Falscher Bestätigungscode")
+    _audit(db, "login", user, detail={"totp": True}, request=request)
+    access_token = auth.create_access_token(data={"sub": user.username})
+    return Token(access_token=access_token)
+
+
+def _resolve_enroll_user(pending_token: str | None, token: str | None, db: Session) -> models.User:
+    """Nutzer für den TOTP-Einrichtungsstart auflösen: bevorzugt Bearer-
+    token (Self-Service), sonst Pending-Token aus dem Login-Flow."""
+    if token:
+        try:
+            return get_current_user(token, db)
+        except HTTPException:
+            pass
+    if pending_token:
+        return _user_from_pending_token(pending_token, db)
+    raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+
+
+@app.post("/api/totp/enroll/start")
+def totp_enroll_start_endpoint(payload: TotpEnrollStart, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
+    """TOTP-Secret generieren und QR-Code (SVG) + otpauth-URI liefern.
+
+    Das Secret wird erst bei ``/api/totp/enroll/confirm`` gespeichert,
+    wenn der 6-stellige Code aus der Authenticator-App passt.
+    """
+    user = _resolve_enroll_user(payload.pending_token, token, db)
+    secret = totp.generate_secret()
+    uri = totp.provisioning_uri(secret, user.username)
+    svg = totp.qr_svg(uri)
+    return TotpEnrollOut(secret=secret, otpauth_uri=uri, qr_svg=svg)
+
+
+@app.post("/api/totp/enroll/confirm", response_model=Token)
+def totp_enroll_confirm_endpoint(payload: TotpEnrollConfirm, request: Request, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
+    """Einrichtung abschließen: Code prüfen, Secret speichern, volles Token ausstellen."""
+    user = _resolve_enroll_user(payload.pending_token, token, db)
+    if not totp.verify_code(payload.secret, payload.code):
+        raise HTTPException(status_code=400, detail="Falscher Bestätigungscode – Zwei-Faktor-Authentisierung wurde nicht aktiviert")
+    crud.set_totp_secret(db, user.id, payload.secret)
+    _audit(db, "user.totp_enroll", user, request=request)
+    access_token = auth.create_access_token(data={"sub": user.username})
+    return Token(access_token=access_token)
+
+
+@app.post("/api/users/{user_id}/totp/disable")
+def totp_disable_endpoint(user_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Zwei-Faktor-Authentisierung eines Nutzers deaktivieren (Admin;
+    dient als Wiederherstellungsweg bei verlorenem Authenticator)."""
+    _require_admin(current_user)
+    crud.set_totp_secret(db, user_id, None)
+    _audit(db, "user.totp_disable", current_user, entity="user", entity_id=user_id, request=request)
+    return {"detail": "Zwei-Faktor-Authentisierung deaktiviert"}
+
+
+# ---------------------------------------------------------------------------
+# OIDC/OAuth2-Login (Punkt 8) – generisch, ein konfigurierter Anbieter
+# ---------------------------------------------------------------------------
+
+def _oidc_config(db: Session) -> dict | None:
+    """OIDC-Konfiguration aus den Einstellungen; ``None`` wenn nicht
+    aktiviert bzw. nicht konfiguriert (Checkbox + Issuer + Client-ID)."""
+    enabled_value = crud.get_setting_value(db, "oidc.enabled")
+    enabled = enabled_value is True or str(enabled_value).lower() == "true"
+    issuer = str(crud.get_setting_value(db, "oidc.issuer") or "").strip().rstrip("/")
+    client_id = str(crud.get_setting_value(db, "oidc.client_id") or "").strip()
+    if not enabled or not issuer or not client_id:
+        return None
+    client_secret = crud.get_setting_value(db, "oidc.client_secret")
+    scopes = str(crud.get_setting_value(db, "oidc.scopes") or "").strip() or "openid profile email"
+    redirect_uri = str(crud.get_setting_value(db, "oidc.redirect_uri") or "").strip() or None
+    admin_idents = str(crud.get_setting_value(db, "oidc.admin_idents") or "")
+    return {
+        "issuer": issuer,
+        "client_id": client_id,
+        "client_secret": str(client_secret or ""),
+        "scopes": scopes,
+        "redirect_uri": redirect_uri,
+        "admin_idents": {part.strip().lower() for part in re.split(r"[\s,;]+", admin_idents) if part.strip()},
+    }
+
+
+def _default_redirect_uri(request: Request, provider: str) -> str:
+    """Redirect-URL aus der ankommenden Anfrage ableiten (hinter dem
+    Vite-Proxy die Frontend-Origin, direkt vom Backend die eigene)."""
+    return str(request.base_url).rstrip("/") + f"/api/auth/oauth/{provider}/callback"
+
+
+def _safe_username(value: str) -> str:
+    """OAuth-Claim zu einem gültigen lokalen Benutzernamen machen."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", (value or "").strip())
+    cleaned = cleaned.strip("-._") or "nutzer"
+    if len(cleaned) < 3:
+        cleaned = (cleaned + "___")[:3] if len(cleaned) < 3 else cleaned
+    return cleaned[:30]
+
+
+def _unique_username(db: Session, base: str) -> str:
+    candidate = base
+    suffix = 1
+    while crud.get_user_by_username(db, candidate) is not None:
+        suffix += 1
+        candidate = f"{base[:27]}-{suffix}"
+    return candidate
+
+
+@app.get("/api/auth/oauth/providers")
+def oauth_providers_endpoint(db: Session = Depends(get_db)):
+    """Öffentlich: Liste der aktiven OIDC-Anbieter (leer = nicht konfiguriert)."""
+    config = _oidc_config(db)
+    if not config:
+        return []
+    provider = oidc.provider_id(config["issuer"])
+    label = oidc.provider_id_label(config["issuer"])
+    return [{"id": provider, "name": label, "issuer": config["issuer"]}]
+
+
+@app.get("/api/auth/oauth/{provider}/redirect")
+async def oauth_redirect_endpoint(provider: str, request: Request, db: Session = Depends(get_db)):
+    """Schritt 1: Zum Authorization-Endpoint des Providers leiten (PKCE S256)."""
+    config = _oidc_config(db)
+    if not config or provider != oidc.provider_id(config["issuer"]):
+        raise HTTPException(status_code=404, detail="OIDC-Anbieter ist nicht konfiguriert")
+    verifier, challenge = oidc.pkce_pair()
+    state = oidc.make_state(verifier)
+    redirect_uri = config["redirect_uri"] or _default_redirect_uri(request, provider)
+    url = await asyncio.to_thread(
+        oidc.authorization_url,
+        config["issuer"],
+        config["client_id"],
+        redirect_uri,
+        state,
+        challenge,
+        config["scopes"],
+    )
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/api/auth/oauth/{provider}/callback")
+async def oauth_callback_endpoint(provider: str, request: Request, db: Session = Depends(get_db)):
+    """Schritt 2: Code tauschen, ID-Token prüfen, Nutzer zuordnen/anlegen,
+    kurzlebiges Cookie setzen und zum Frontend (/login?oauth=1) leiten."""
+    error_param = request.query_params.get("error")
+    if error_param:
+        return RedirectResponse("/login?oauth_error=1", status_code=303)
+    code = request.query_params.get("code")
+    state = request.query_params.get("state")
+    try:
+        config = _oidc_config(db)
+        if not config or provider != oidc.provider_id(config["issuer"]):
+            raise ValueError("OIDC-Anbieter ist nicht konfiguriert")
+        if not code or not state:
+            raise ValueError("code/state fehlen")
+        verifier = oidc.parse_state(state)
+        redirect_uri = config["redirect_uri"] or _default_redirect_uri(request, provider)
+        tokens = await asyncio.to_thread(
+            oidc.exchange_code,
+            config["issuer"],
+            config["client_id"],
+            config["client_secret"],
+            redirect_uri,
+            code,
+            verifier,
+        )
+        id_token = tokens.get("id_token")
+        if not id_token:
+            raise ValueError("Token-Antwort ohne id_token")
+        claims = await asyncio.to_thread(oidc.verify_id_token, id_token, config["issuer"], config["client_id"])
+        subject = str(claims.get("sub") or "")
+        email = str(claims.get("email")) if claims.get("email") else None
+        username_claim = str(
+            claims.get("preferred_username")
+            or claims.get("nickname")
+            or (email.split("@")[0] if email else None)
+            or subject
+        )
+        user = crud.find_user_by_identity(db, provider, subject, email, username_claim)
+        if user is None:
+            base_username = _safe_username(username_claim)
+            username = _unique_username(db, base_username)
+            idents = config["admin_idents"]
+            is_admin = bool(idents) and (
+                (email or "").lower() in idents or username_claim.lower() in idents
+            )
+            # Rollen bei OAuth-Neuanlage (Entscheidung 21.12.2026):
+            # admin nur aus der Admin-Identen-Liste, selfservice wenn der
+            # Account-Name bereits als Person hinterlegt ist (optionale
+            # Verbindung Benutzerverwaltung ↔ Personen), sonst staff.
+            if is_admin:
+                role = "admin"
+            elif crud.find_person_by_username(db, username) is not None:
+                role = "selfservice"
+            else:
+                role = "staff"
+            user = crud.create_user(db, username=username, password=secrets.token_urlsafe(32), role=role)
+        crud.create_identity(db, user.id, provider, subject, email)
+        _audit(db, "login", user, detail={"oauth": provider, "subject": subject}, request=request)
+        cookie_token = auth.create_access_token(
+            data={"sub": user.username, "purpose": "oauth"},
+            expires_delta=timedelta(minutes=2),
+        )
+        response = RedirectResponse("/login?oauth=1", status_code=303)
+        response.set_cookie(key="oauth_session", value=cookie_token, max_age=120, httponly=True, samesite="lax", path="/")
+        return response
+    except Exception as exc:
+        # Ursache serverseitig protokollieren; der Browser bekommt nur die
+        # generische Fehlermeldung (keine internen Details abgeben).
+        logger.exception("OAuth-Callback fehlgeschlagen: %r", exc)
+        return RedirectResponse("/login?oauth_error=1", status_code=303)
+
+
+@app.get("/api/auth/oauth/exchange", response_model=Token)
+def oauth_exchange_endpoint(request: Request, response: Response, db: Session = Depends(get_db)):
+    """Schritt 3 (Frontend): kurzlebiges OAuth-Cookie gegen ein volles
+    Access-Token tauschen; das Cookie wird dabei gelöscht (einmalig nutzbar)."""
+    cookie_token = request.cookies.get("oauth_session")
+    if not cookie_token:
+        raise HTTPException(status_code=401, detail="Kein OAuth-Login-Pending")
+    try:
+        payload = jwt.decode(cookie_token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
+    except Exception:
+        raise HTTPException(status_code=401, detail="OAuth-Login abgelaufen oder ungültig")
+    if payload.get("purpose") != "oauth":
+        raise HTTPException(status_code=401, detail="OAuth-Login abgelaufen oder ungültig")
+    username = payload.get("sub")
+    user = db.query(models.User).filter(models.User.username == username).first()
+    if user is None:
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["user_not_found"])
+    response.delete_cookie("oauth_session", path="/")
+    access_token = auth.create_access_token(data={"sub": user.username})
+    return Token(access_token=access_token)
 
 
 # ---------------------------------------------------------------------------
@@ -479,16 +809,34 @@ def create_band(band_in: BandCreate, request: Request, db: Session = Depends(get
 
 @app.get("/api/bands", response_model=list[BandRead])
 def list_bands(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    return [_band_read(band) for band in crud.get_all_bands(db)]
+    bands = crud.get_all_bands(db)
+    if current_user.role == "selfservice":
+        # selfservice sieht nur das/die eigenen Bändchen (Punkt 10)
+        own = crud.find_person_by_username(db, current_user.username)
+        if own is None:
+            return []
+        return [_band_read(band) for band in bands if band.person_id == own.id]
+    return [_band_read(band) for band in bands]
+
+
+def _require_own_band(db: Session, current_user: models.User, band: models.Band) -> None:
+    """selfservice darf nur das eigene Bändchen einsehen."""
+    if current_user.role == "selfservice":
+        own = crud.find_person_by_username(db, current_user.username)
+        if own is None or band.person_id != own.id:
+            raise HTTPException(status_code=403, detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt")
 
 
 @app.get("/api/bands/{band_id}", response_model=BandRead)
 def get_band(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    return _band_read(crud.get_band(db, band_id))
+    band = crud.get_band(db, band_id)
+    _require_own_band(db, current_user, band)
+    return _band_read(band)
 
 
 @app.post("/api/bands/{band_id}/issue", response_model=IssueRead)
 def issue_band(band_id: int, payload: IssueCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     person = None
     person_name = payload.person_name
     if payload.person_id is not None:
@@ -501,6 +849,7 @@ def issue_band(band_id: int, payload: IssueCreate, request: Request, db: Session
 
 @app.post("/api/bands/{band_id}/return", response_model=IssueRead)
 def return_band(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     ret = crud.return_band(db, band_id, current_user.id)
     _audit(db, "band.return", current_user, entity="band", entity_id=band_id, request=request)
     return ret
@@ -508,6 +857,7 @@ def return_band(band_id: int, request: Request, db: Session = Depends(get_db), c
 
 @app.post("/api/bands/{band_id}/reserve", response_model=IssueRead)
 def reserve_band_endpoint(band_id: int, payload: ReserveCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     person = crud.get_person(db, payload.person_id)
     issue = crud.reserve_band(db, band_id, current_user.id, person)
     _audit(db, "band.reserve", current_user, entity="band", entity_id=band_id, detail={"person_name": person.full_name}, request=request)
@@ -516,6 +866,7 @@ def reserve_band_endpoint(band_id: int, payload: ReserveCreate, request: Request
 
 @app.post("/api/bands/{band_id}/cancel-reserve", response_model=IssueRead)
 def cancel_reserve_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     ret = crud.cancel_reserve(db, band_id, current_user.id)
     _audit(db, "band.cancel_reserve", current_user, entity="band", entity_id=band_id, request=request)
     return ret
@@ -523,6 +874,7 @@ def cancel_reserve_endpoint(band_id: int, request: Request, db: Session = Depend
 
 @app.post("/api/bands/{band_id}/loss", response_model=IssueRead)
 def loss_band_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     ret = crud.lose_band(db, band_id, current_user.id)
     _audit(db, "band.loss", current_user, entity="band", entity_id=band_id, request=request)
     return ret
@@ -530,6 +882,7 @@ def loss_band_endpoint(band_id: int, request: Request, db: Session = Depends(get
 
 @app.post("/api/bands/{band_id}/restore", response_model=IssueRead)
 def restore_band_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     ret = crud.restore_band(db, band_id, current_user.id)
     _audit(db, "band.restore", current_user, entity="band", entity_id=band_id, request=request)
     return ret
@@ -537,6 +890,7 @@ def restore_band_endpoint(band_id: int, request: Request, db: Session = Depends(
 
 @app.post("/api/bands/{band_id}/swap")
 def swap_band_endpoint(band_id: int, payload: SwapCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_write_access(current_user)
     ret = crud.swap_bands(db, band_id, payload.target_band_id, current_user.id)
     _audit(db, "band.swap", current_user, entity="band", entity_id=band_id, detail={"target_band_id": payload.target_band_id}, request=request)
     return ret
@@ -544,6 +898,7 @@ def swap_band_endpoint(band_id: int, payload: SwapCreate, request: Request, db: 
 
 @app.get("/api/bands/{band_id}/history")
 def band_history_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_own_band(db, current_user, crud.get_band(db, band_id))
     return crud.get_band_history(db, band_id)
 
 
@@ -565,6 +920,9 @@ EXPORT_CSV_HEADER = [
 
 @app.get("/api/export")
 def export_endpoint(request: Request, format: str = "json", db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    if current_user.role == "selfservice":
+        # Der Export enthält alle Personen/Bändchen – für selfservice gesperrt
+        raise HTTPException(status_code=403, detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt")
     data = crud.generate_export_data(db)
     _audit(db, "export", current_user, detail={"format": format}, request=request)
     if format == "csv":
@@ -603,9 +961,9 @@ def first_setup_endpoint(db: Session = Depends(get_db)):
 
 def _is_secret_key(key: str) -> bool:
     """Settings-Keys, deren Werte niemals im Klartext zurückgegeben werden
-    (z. B. „email.smtp_password“, „nextcloud.token“)."""
+    (z. B. „email.smtp_password“, „nextcloud.token“, „oidc.client_secret“)."""
     lowered = (key or "").lower()
-    return "password" in lowered or "token" in lowered
+    return "password" in lowered or "token" in lowered or "secret" in lowered
 
 
 def _mask_settings(values: dict) -> dict:
@@ -701,18 +1059,24 @@ def start_background_tasks():
 @app.get("/api/persons", response_model=list[PersonRead])
 def list_persons(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     # Every logged-in user may read the person list (needed for issue dialog);
-    # changes are admin-only.
+    # changes are admin-only. selfservice sieht ausschließlich die eigene
+    # Person (Verknüpfung über den Account-Namen), sonst none.
+    if current_user.role == "selfservice":
+        own = crud.find_person_by_username(db, current_user.username)
+        return [own] if own is not None else []
     return crud.get_all_persons(db)
 
 
 @app.get("/api/persons/{person_id}", response_model=PersonRead)
 def get_person_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_own_person(db, current_user, person_id)
     return crud.get_person(db, person_id)
 
 
 @app.post("/api/persons", response_model=PersonRead)
 def create_person_endpoint(person: PersonCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    _require_admin(current_user)
+    # Punkt 10: Personen anlegen darf auch staff (Tresen) – Löschen bleibt Admin.
+    _require_write_access(current_user)
     created = crud.create_person(
         db,
         surname=person.surname,
@@ -730,7 +1094,8 @@ def create_person_endpoint(person: PersonCreate, request: Request, db: Session =
 
 @app.put("/api/persons/{person_id}", response_model=PersonRead)
 def update_person_endpoint(person_id: int, person: PersonUpdate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    _require_admin(current_user)
+    # Punkt 10: Personen bearbeiten darf auch staff.
+    _require_write_access(current_user)
     updated = crud.update_person(
         db,
         person_id,
@@ -757,6 +1122,7 @@ def delete_person_endpoint(person_id: int, request: Request, db: Session = Depen
 
 @app.get("/api/persons/{person_id}/bands")
 def person_bands_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_own_person(db, current_user, person_id)
     return [
         {
             "id": b.id,
@@ -770,12 +1136,14 @@ def person_bands_endpoint(person_id: int, db: Session = Depends(get_db), current
 
 @app.get("/api/persons/{person_id}/history")
 def person_history_endpoint(person_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    _require_own_person(db, current_user, person_id)
     return crud.get_person_history(db, person_id)
 
 
 @app.post("/api/persons/{person_id}/issue", response_model=IssueRead)
 def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     """Issue an available band to this person (band actions from the person view)."""
+    _require_write_access(current_user)
     person = crud.get_person(db, person_id)
     band = crud.get_band(db, payload.band_id)
     # make sure the selected band really is free
@@ -1030,7 +1398,8 @@ def _parse_json_rows(content: str):
 
 @app.post("/api/persons/import")
 def import_persons(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    _require_admin(current_user)
+    # Punkt 10: Import darf auch staff (z. B. Mitgliederliste einspielen).
+    _require_write_access(current_user)
     try:
         raw = file.file.read()
     except Exception as e:

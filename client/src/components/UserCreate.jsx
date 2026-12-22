@@ -6,7 +6,7 @@ import i18n from "../i18n/de.json";
 export default function UserCreate() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState("user");
+  const [role, setRole] = useState("staff");
   const [error, setError] = useState("");
   const navigate = useNavigate();
 
@@ -37,7 +37,9 @@ export default function UserCreate() {
         <div className="mb-2">
           <label className="block" htmlFor="new-user-role">{i18n["users.role"]}</label>
           <select id="new-user-role" className="w-full p-2 rounded bg-moon-700 text-white" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="user">{i18n["role.user"]}</option>
+            <option value="staff">{i18n["role.staff"]}</option>
+            <option value="readonly">{i18n["role.readonly"]}</option>
+            <option value="selfservice">{i18n["role.selfservice"]}</option>
             <option value="admin">{i18n["role.admin"]}</option>
           </select>
         </div>

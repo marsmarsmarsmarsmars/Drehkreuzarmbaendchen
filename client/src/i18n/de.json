@@ -194,7 +194,7 @@
       "points": [
         "Klicken Sie auf „Ersten Admin anlegen“ und legen Sie die Administrator-Accounts Benutzername und Passwort an.",
         "Ab dem zweiten Start werden Benutzername und Passwort auf der Login-Seite abgefragt (JWT-Sitzung bis zum Abmelden).",
-        "Weitere Benutzer legt man unter Einstellungen → Benutzerverwaltung mit der Rolle User oder Admin an."
+        "Weitere Benutzer legt man unter Einstellungen → Benutzerverwaltung mit einer der Rollen Admin, Mitarbeiter, Nur-Lesen oder Selbstbedienung an (siehe Abschnitt „Rollen und Zugriff“)."
       ]
     },
     {
@@ -272,6 +272,37 @@
         "Historie: Über „Historie“ bei Band oder Person werden alle Aktionen (Ausgabe, Rückgabe, Reserve, Verlust, Tauschen …) mit Zeitpunkt, Band, Person und Benutzer angezeigt.",
         "Export JSON/CSV: Mit den Export-Buttons im Dashboard wird der aktuelle Zustand abgerufen; zusätzlich erzeugt der Server 30 Minuten nach der letzten Änderung automatisch einen Export (JSON + CSV) im Export-Verzeichnis."
       ]
+    },
+    {
+      "title": "Rollen und Zugriff",
+      "intro": "Jeder Benutzer hat eine Rolle, die bestimmt, was er sehen und ändern darf. Die Rollen werden in der Benutzerverwaltung vergeben.",
+      "points": [
+        "Admin: alles – Benutzerverwaltung, Einstellungen, Audit-Log, Nummernkreise, Gruppen, Personen löschen.",
+        "Mitarbeiter (staff): Tresen-Arbeiten (Ausgeben, Zurücknehmen, Reservieren, Verlust, Tauschen), Personen anlegen/bearbeiten und importieren. Kein Löschen, keine Administration.",
+        "Nur-Lesen (readonly): alle Ansichten nur lesend, keine Schreib-Aktionen.",
+        "Selbstbedienung (selfservice): sieht ausschließlich die eigene Person und das eigenen Bändchen (Ansicht „Mein Band“). Die Verknüpfung erfolgt automatisch über den Account-Namen: ist unter Personen ein Eintrag mit passendem Benutzernamen (DLRG-Account) vorhanden, gilt die Verknüpfung.",
+        "Der alte Rollenwert „User“ wird automatisch zu „Mitarbeiter“ migriert – bestehende Konten behalten ihre Rechte im Tresen-Betrieb."
+      ]
+    },
+    {
+      "title": "Zwei-Faktor-Authentisierung (TOTP)",
+      "intro": "Zusätzlich zum Passwort kann ein 6-stelliger Code aus einer Authenticator-App verlangt werden (TOTP).",
+      "points": [
+        "Einstellung → Sicherheit: „Zwei-Faktor-Authentisierung (TOTP) für Admins verpflichtend“ aktivieren – Admins müssen sich dann beim ersten Login eine App einrichten (QR-Code wird beim Login direkt angezeigt).",
+        "QR-Code mit einer Authenticator-App scannen (z. B. FreeOTP, Aegis, Google Authenticator), danach den 6-stelligen Code bestätigen.",
+        "Ab dann verlangt der Login einen gültigen Code; er ist ±30 Sekunden toleriert (Clock-Drift).",
+        "Wiederherstellung bei verlorenem Gerät: ein Admin deaktiviert die 2FA in der Benutzerverwaltung („2FA deaktivieren“)."
+      ]
+    },
+    {
+      "title": "Anmeldung mit DLRG/Google/Microsoft (OAuth)",
+      "intro": "Die App kann als OpenID-Connect-Client Anmeldungen über einen externen Anbieter erlauben (Anmelde-Knöpfe auf der Login-Seite).",
+      "points": [
+        "Admin konfiguriert unter Einstellungen → „OIDC-Anmeldung“: Issuer-URL, Client-ID und ggf. Client-Geheimnis. Presets füllen die Issuer-Adresse für DLRG (Keycloak), Google oder Microsoft vor.",
+        "DLRG: Den Client beim DLRG-IAM beantragen (Antrag über Hilfe & Support/IAM; nötig sind EDV-Nummer, Client-Name und Redirect-URL mit TLS). Issuer: https://iam.dlrg.net/auth/realms/master, Scopes: openid profile email.",
+        "Neue Konten per OAuth erhalten die Rolle „Selbstbedienung“, wenn der Account-Name bereits als Person hinterlegt ist, sonst „Mitarbeiter“. Admin-Rechte nur über die Liste „Admin-Identen“ (E-Mail oder Account-Name).",
+        "Bestands-Benutzer lassen sich nachträglich auf OAuth umstellen: einfach einmal mit dem Anbieter anmelden – das Konto wird über den Account-Namen (Benutzername) verknüpft; Passwort-Login bleibt danach weiterhin möglich."
+      ]
     }
   ],
   "users.title": "Benutzerverwaltung",
@@ -282,6 +313,7 @@
   "users.column.id": "ID",
   "users.column.username": "Benutzername",
   "users.column.role": "Rolle",
+  "users.column.totp": "2FA",
   "users.column.actions": "Aktionen",
   "users.deleteConfirm": "Benutzer wirklich löschen?",
   "users.deleteError": "Löschen fehlgeschlagen",
@@ -362,5 +394,46 @@
   "health.lastExport": "Letzter Export",
   "health.lastExport.none": "noch keiner",
   "health.version": "Version",
-  "health.unavailable": "Serverstatus unbekannt (nicht erreichbar)"
+  "health.unavailable": "Serverstatus unbekannt (nicht erreichbar)",
+  "role.staff": "Mitarbeiter",
+  "role.readonly": "Nur-Lesen",
+  "role.selfservice": "Selbstbedienung",
+  "menu.selfservice": "Mein Band",
+  "selfservice.title": "Mein Band",
+  "selfservice.intro": "Ansicht für die Rolle Selbstbedienung: eigene Bändchen und verknüpfter Personeneintrag (Verknüpfung über den Account-Namen).",
+  "selfservice.noPerson": "Es ist kein passender Personeneintrag mit deinem Benutzernamen (Account-Name) verknüpft. Wende dich bitte an einen Administrator.",
+  "selfservice.person": "Personeneintrag",
+  "selfservice.bandsTitle": "Meine Bändchen",
+  "selfservice.noBands": "Derzeit ist kein Bändchen von dir ausgegeben.",
+  "selfservice.column.number": "Bändchen-Nummer",
+  "selfservice.column.status": "Status",
+  "selfservice.column.issued": "Ausgegeben am",
+  "selfservice.notForRole": "Diese Ansicht ist für die Rolle Selbstbedienung gedacht.",
+  "login.totp.title": "Zwei-Faktor-Authentisierung",
+  "login.totp.code": "Bestätigungscode",
+  "login.totp.button": "Bestätigen und anmelden",
+  "login.totp.setup.title": "Zwei-Faktor-Authentisierung einrichten",
+  "login.totp.setup.intro": "Scannen Sie den QR-Code mit Ihrer Authenticator-App und geben Sie danach den 6-stelligen Code ein.",
+  "login.totp.setup.button": "Einrichten und anmelden",
+  "login.oauth.prefix": "Anmelden mit",
+  "login.oauth.error": "Anmeldung über den Anbieter ist fehlgeschlagen. Bitte erneut versuchen oder sich mit Benutzername und Passwort anmelden.",
+  "users.totp.enabled": "2FA aktiv",
+  "users.totp.disable": "2FA deaktivieren",
+  "users.totp.disabled": "Zwei-Faktor-Authentisierung deaktiviert",
+  "users.totp.enable": "2FA einrichten",
+  "settings.groups.tab.oidc": "OIDC-Anmeldung",
+  "settings.groups.tab.security": "Sicherheit",
+  "settings.groups.oidc.enabled": "OAuth/OIDC-Anmeldung aktivieren",
+  "settings.groups.oidc.issuer": "Issuer-URL",
+  "settings.groups.oidc.clientId": "Client-ID",
+  "settings.groups.oidc.clientSecret": "Client-Geheimnis",
+  "settings.groups.oidc.scopes": "Scopes",
+  "settings.groups.oidc.redirectUri": "Redirect-URL (leer = automatisch)",
+  "settings.groups.oidc.adminIdents": "Admin-Identen (E-Mail oder Account-Name, kommagetrennt)",
+  "settings.groups.oidc.hint": "Issuer-Adresse des Anbieters eintragen (DLRG: https://iam.dlrg.net/auth/realms/master). Client-ID und –Geheimnis nach erfolgreichem Antrag beim Anbieter eintragen. Neue OAuth-Konten erhalten die Rolle Selbstbedienung (wenn der Account-Name bereits als Person hinterlegt ist) bzw. Mitarbeiter; nur wer in der Admin-Identen-Liste steht, wird beim ersten Anmelden Admin.",
+  "settings.groups.oidc.preset.dlrg": "DLRG (Keycloak)",
+  "settings.groups.oidc.preset.google": "Google",
+  "settings.groups.oidc.preset.microsoft": "Microsoft",
+  "settings.groups.security.totpAdminRequired": "Zwei-Faktor-Authentisierung (TOTP) für Admins verpflichtend",
+  "settings.groups.security.hint": "Wenn aktiviert, müssen sich Admins beim ersten Login eine Authenticator-App (TOTP) einrichten. Zurücksetzen kann ein Admin jederzeit in der Benutzerverwaltung (2FA deaktivieren)."
 }

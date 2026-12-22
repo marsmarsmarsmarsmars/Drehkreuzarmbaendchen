@@ -50,9 +50,37 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, nullable=False, index=True)
     password_hash = Column(String, nullable=False)
-    role = Column(String, nullable=False)  # "admin" or "user"
+    # Rollen (Punkt 10): "admin" (alles), "staff" (Tresen-Workflows, Personen
+    # anlegen/bearbeiten, Import), "readonly" (nur Lesen). Legacy-Wert "user"
+    # wird beim Start auf "staff" migriert (siehe _apply_migration in main.py).
+    role = Column(String, nullable=False)
+    # TOTP-Secret für Zwei-Faktor-Authentisierung (Punkt 9); NULL = deaktiviert
+    totp_secret = Column(String, nullable=True)
 
     issues = relationship("Issue", back_populates="user")
+
+    @property
+    def totp_enabled(self) -> bool:
+        return bool(self.totp_secret)
+
+
+class UserIdentity(Base):
+    """Verknüpfung eines lokalen Users mit einem externen OIDC-Identität
+    (Punkt 8). ``provider`` ist der slugifyte Issuer-Host (z. B.
+    ``iam.dlrg.net``), ``subject`` das stabile OIDC-``sub``-Kennung."""
+    __tablename__ = "user_identities"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    provider = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    email = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("provider", "subject", name="uq_identity_provider_subject"),
+    )
+
+    user = relationship("User")
 
 
 class NumberRange(Base):
@@ -207,20 +235,55 @@ class AuditLog(Base):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    # TOTP-Zwei-Faktor (Punkt 9): bei gesetztem Secret liefert der
+    # Passwort-Login nur noch ein ``pending_token``; das eigentliche
+    # Access-Token gibt ``POST /api/login/totp`` nach Code-Prüfung zurück.
+    pending_token: Optional[str] = None
+    totp_required: bool = False
+    totp_setup_required: bool = False
 
 
 class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=30)
     password: str = Field(..., min_length=5)
-    role: str = Field(..., pattern="^(admin|user)$")
+    # Legacy-Wert "user" wird zu "staff" normalisiert (Punkt 10);
+    # "selfservice" sieht nur die eigene Person/das eigene Band.
+    role: str = Field(..., pattern="^(admin|staff|readonly|selfservice|user)$")
 
 
 class UserRead(BaseModel):
     id: int
     username: str
     role: str
+    totp_enabled: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class TotpEnrollOut(BaseModel):
+    """Antwort auf den TOTP-Einrichtungsstart (Punkt 9)."""
+    secret: str
+    otpauth_uri: str
+    qr_svg: str
+
+
+class TotpEnrollStart(BaseModel):
+    """Einrichtungsstart: per Pending-Token (Login-Flow) oder per
+    Authorization-Header (Self-Service für angemeldete Nutzer)."""
+    pending_token: Optional[str] = None
+
+
+class TotpEnrollConfirm(BaseModel):
+    """Einrichtung bestätigen: Code muss zum mitgeteilten Secret passen."""
+    pending_token: Optional[str] = None
+    secret: str = Field(..., min_length=8)
+    code: str = Field(..., min_length=6, max_length=6)
+
+
+class TotpCode(BaseModel):
+    """Pending-Token + 6-stelliger TOTP-Code (Punkt 9)."""
+    pending_token: str
+    code: str = Field(..., min_length=6, max_length=6)
 
 
 class NumberRangeCreate(BaseModel):

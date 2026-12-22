@@ -478,6 +478,43 @@ sind.
 
 ## Entscheidungen (bestätigt am 21.12.2026)
 
+### Runde 2 (bestätigt am 21.12.2026, ergänzt 22.12.2026)
+
+10. **Selbstbedienung (22.12.2026):** zusätzliche Rolle `selfservice` –
+    der Nutzer sieht nur die eigene Person/das eigene Bändchen (Ansicht
+    „Mein Band"). Verbindung Benutzerverwaltung ↔ Personen ist **optional**
+    und läuft über den **Account-Namen** (`Person.username` ==
+    `User.username`, case-insensitive; Backend-Filterung der Listen-
+    Endpunkte, fremde Personen/Export → 403). **OAuth-Neuanlagen** erhalten
+    `selfservice`, wenn eine passende Person existiert, sonst `staff`
+    (`admin` nur aus der Admin-Identen-Liste). Bestandsnutzer können
+    nachträglich per einmaligem OAuth-Login verknüpft werden (Passwort-
+    Login bleibt bestehen).
+
+7. **Rollenmodell (10):** `admin` / `staff` / `readonly`; bestehender Wert
+   `"user"` wird per DB-Migration (Beimstart-Additivmigration, wie bereits
+   vorhanden) auf `"staff"` umgeschrieben; API akzeptiert `"user"` zusätzlich
+   als Eingabe und normalisiert nach `"staff"`. `readonly` = nur `GET`,
+   `staff` = Tresen-Workflows + Personen anlegen/bearbeiten + Import,
+   `admin` = alles.
+8. **2FA (9):** TOTP für Admins **pflicht** – umgesetzt als Setting
+   `security.totp_admin_required` (DB, Admin kann es im Einstellungscenter
+   aktivieren). Hinweis: Default muss `false` sein, sonst brechen die
+   unveränderlichen Smoke-Tests (Passwort-Login ohne TOTP-Schritt); die
+   Aktivierung ist damit eine bewusste Deploy-Entscheidung (README/Guide).
+9. **OAuth/OIDC (8):** generische OIDC-Konfiguration im Einstellungscenter
+   (Setting-Gruppe `oidc`) + Presets Google, Microsoft, Keycloak und
+   **DLRG (Keycloak)**: Issuer `https://iam.dlrg.net/auth/realms/master`,
+   Discovery `…/.well-known/openid-configuration`, Scopes
+   `openid profile email`; Client-Antrag läuft über den DLRG-IAM-Support
+   (EDV-Nummer, Client-Name, Redirect-URL mit TLS) – Hinweis Guide/README.
+   **Admin-Zuordnung beim ersten OAuth-Login:** Setting
+   `oidc.admin_idents` = Liste von Identen (E‑Mail **oder Account-Name**;
+   Treffer auf `email` bzw. `preferred_username`/Benutzername,
+   case-insensitive) → Role `admin`; alle anderen OAuth-Neuanlagen erhalten
+   `staff`. Zusätzlich bleibt das bestehende `first_setup`-Verhalten
+   (allerster Nutzer = Admin) unverändert.
+
 1. **Chart-Bibliothek (26/27/31):** `recharts`.
 2. **PDF-Bibliothek (18/32):** `fpdf2` (TTF-Font: DejaVu Sans).
 3. **OAuth2-Anbieter (8):** generische OIDC-Konfiguration im
