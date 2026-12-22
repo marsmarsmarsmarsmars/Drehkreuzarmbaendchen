@@ -1,21 +1,25 @@
-"""Background job that creates JSON and CSV exports after 30 min idle.
+"""Background jobs: JSON/CSV-Export nach 30 min Idle (Punkt 14/43) und
+tägliche Rückgabe-Erinnerung (Runde 3, Punkt 3).
 
 The job runs in an ``asyncio`` task started from ``main.py``.  It checks the
 ``export_meta.last_change`` column every minute.  If the timestamp is older than
-30 minutes, the export is written to ``backend/export/`` and the column is
+30 minutes, the export is written to ``backend/export/`` and the column is
 cleared.
 """
 
 import asyncio
 import csv
 import json
+import logging
 import os
 from datetime import datetime, timedelta
 from typing import List
 
 from sqlalchemy.orm import Session
 
-from . import crud, models
+from . import crud, models, notify
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -105,3 +109,50 @@ async def export_worker(db_factory) -> None:
                 db.close()
     finally:
         RUNNING = False
+
+
+# ---------------------------------------------------------------------------
+# Rückgabe-Erinnerung (Runde 3, Punkt 3)
+# ---------------------------------------------------------------------------
+
+async def reminder_worker(db_factory) -> None:
+    """Täglicher Erinnerungs-Lauf (Punkt 3).
+
+    Prüft einmal pro Minute, ob die eingestellte Uhrzeit (Setting
+    ``reminders.time``, Default 07:00, lokale Zeit) erreicht ist und der Lauf
+    heute (Setting ``reminders.last_run``) noch nicht stattgefunden hat.
+    Dann werden fällige Erinnerungen erzeugt (``notify.run_reminders``).
+    """
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            _maybe_run_daily_reminders(db_factory)
+        except Exception:
+            logger.exception("Erinnerungs-Worker fehlgeschlagen")
+
+
+def _maybe_run_daily_reminders(db_factory) -> None:
+    db: Session = db_factory()
+    try:
+        if not notify.setting_truthy(crud.get_setting_value(db, "reminders.enabled")):
+            return
+        time_raw = crud.get_setting_value(db, "reminders.time")
+        try:
+            hour_str, minute_str = str(time_raw or "07:00").split(":")
+            reminder_minute = int(hour_str) * 60 + int(minute_str)
+        except (ValueError, AttributeError):
+            reminder_minute = 7 * 60
+        now = datetime.now()
+        if now.hour * 60 + now.minute < reminder_minute:
+            return
+        today = now.date().isoformat()
+        if crud.get_setting_value(db, "reminders.last_run") == today:
+            return
+        # Vorab sichern, damit ein Fehler nicht zu Mehrfachläufen führt.
+        crud.update_settings(db, {"reminders.last_run": today})
+        count = notify.run_reminders(db)
+        if count:
+            logger.info("Rückgabe-Erinnerung: %d Einträge fällig", count)
+    finally:
+        db.close()

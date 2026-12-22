@@ -1036,3 +1036,144 @@ def get_audit_log(
             }
         )
     return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+# ---------------------------------------------------------------------------
+# In-App-Benachrichtigungszentrum (Runde 3, Punkt 7)
+# ---------------------------------------------------------------------------
+
+def add_notification(
+    db: Session,
+    type: str,
+    message: str,
+    user_id: Optional[int] = None,
+) -> models.Notification:
+    """In-App-Benachrichtigung anlegen (``user_id=None`` = alle Admins)."""
+    note = models.Notification(
+        ts=datetime.utcnow(),
+        user_id=user_id,
+        type=type,
+        message=message,
+        read=False,
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+def _notification_visibility(db: Session, user_id: Optional[int], is_admin: bool):
+    """Sichtbarkeitsfilter: eigene Benachrichtigungen oder (für Admins)
+    die globalen (``user_id IS NULL``)."""
+    query = db.query(models.Notification)
+    if is_admin:
+        query = query.filter(
+            (models.Notification.user_id == user_id)
+            | (models.Notification.user_id.is_(None))
+        )
+    else:
+        query = query.filter(models.Notification.user_id == user_id)
+    return query
+
+
+def get_notifications(
+    db: Session,
+    user_id: Optional[int],
+    is_admin: bool = False,
+    unread_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """Paginierte Benachrichtigungen (neueste zuerst) + ungelesen-Zähler."""
+    query = _notification_visibility(db, user_id, is_admin)
+    if unread_only:
+        query = query.filter(models.Notification.read.is_(False))
+    total = query.count()
+    rows = (
+        query.order_by(models.Notification.ts.desc(), models.Notification.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    unread = (
+        _notification_visibility(db, user_id, is_admin)
+        .filter(models.Notification.read.is_(False))
+        .count()
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "ts": row.ts,
+                "user_id": row.user_id,
+                "type": row.type,
+                "message": row.message,
+                "read": bool(row.read),
+            }
+            for row in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "unread": unread,
+    }
+
+
+def count_unread_notifications(db: Session, user_id: Optional[int], is_admin: bool = False) -> int:
+    return (
+        _notification_visibility(db, user_id, is_admin)
+        .filter(models.Notification.read.is_(False))
+        .count()
+    )
+
+
+def mark_all_notifications_read(db: Session, user_id: Optional[int], is_admin: bool = False) -> int:
+    """Alle sichtbaren ungelesenen Benachrichtigungen als gelesen markieren."""
+    count = (
+        _notification_visibility(db, user_id, is_admin)
+        .filter(models.Notification.read.is_(False))
+        .count()
+    )
+    if count:
+        _notification_visibility(db, user_id, is_admin).filter(
+            models.Notification.read.is_(False)
+        ).update({models.Notification.read: True}, synchronize_session=False)
+        db.commit()
+    return count
+
+
+def delete_notification(db: Session, notification_id: int, user_id: Optional[int], is_admin: bool = False) -> bool:
+    """Eine Benachrichtigung löschen (nur wenn für den Nutzer sichtbar)."""
+    note = (
+        _notification_visibility(db, user_id, is_admin)
+        .filter(models.Notification.id == notification_id)
+        .first()
+    )
+    if note is None:
+        return False
+    db.delete(note)
+    db.commit()
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Rückgabe-Erinnerung (Runde 3, Punkt 3)
+# ---------------------------------------------------------------------------
+
+def last_issue_for_band(db: Session, band_id: int) -> Optional[models.Issue]:
+    """Letzter History-Eintrag (beliebige Aktion) eines Bändchens."""
+    return (
+        db.query(models.Issue)
+        .filter(models.Issue.band_id == band_id)
+        .order_by(models.Issue.timestamp.desc(), models.Issue.id.desc())
+        .first()
+    )
+
+
+def set_reminder_sent(db: Session, issue_id: int) -> None:
+    """``issues.reminder_sent_at`` auf jetzt setzen (Duplikat-Schutz)."""
+    issue = db.query(models.Issue).filter(models.Issue.id == issue_id).first()
+    if issue is not None:
+        issue.reminder_sent_at = datetime.utcnow()
+        db.commit()
+
