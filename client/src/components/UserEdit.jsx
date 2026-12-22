@@ -7,7 +7,7 @@ export default function UserEdit() {
   const { userId } = useParams();
   const navigate = useNavigate();
   const [username, setUsername] = useState("");
-  const [role, setRole] = useState("user");
+  const [role, setRole] = useState("staff");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -46,7 +46,9 @@ export default function UserEdit() {
         <div className="mb-2">
           <label className="block" htmlFor="edit-user-role">{i18n["users.role"]}</label>
           <select id="edit-user-role" className="w-full p-2 rounded bg-moon-700 text-white" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="user">{i18n["role.user"]}</option>
+            <option value="staff">{i18n["role.staff"]}</option>
+            <option value="readonly">{i18n["role.readonly"]}</option>
+            <option value="selfservice">{i18n["role.selfservice"]}</option>
             <option value="admin">{i18n["role.admin"]}</option>
           </select>
         </div>

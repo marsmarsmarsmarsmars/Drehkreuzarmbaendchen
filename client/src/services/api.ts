@@ -49,22 +49,14 @@ export function useAuth() {
   const role = localStorage.getItem("me_role");
 
   const login = async (username: string, password: string) => {
-    const form = new URLSearchParams();
-    form.append("username", username);
-    form.append("password", password);
-    const response = await api.post("/login", form, {
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    });
-    const access_token = response.data.access_token;
-    localStorage.setItem("access_token", access_token);
-    try {
-      const me = await fetchMe();
-      localStorage.setItem("me_username", me.username);
-      localStorage.setItem("me_role", me.role);
-    } catch {
-      // Profil laden ist optional – ohne Rolle bleibt die UI eingeschränkt
+    const data = await postLogin(username, password);
+    // TOTP-Zwei-Faktor (Punkt 9): Bei Pending-Antworten ist noch kein
+    // volles Token ausgestellt – die Login-Seite führt den zweiten
+    // Schritt (Code-Prüfung oder Einrichtung) selbst durch.
+    if (data.access_token) {
+      await storeSession(data.access_token);
     }
-    emitAuthChange();
+    return data;
   };
 
   const logout = async () => {
@@ -287,6 +279,88 @@ export const fetchMe = async () => {
 /** Server-seitiges Logout (protokolliert den Abgang im Audit-Log). */
 export const logoutApi = async () => {
   await api.post("/logout");
+};
+
+// ---- Login-Antwort & Session (Runde 2: Punkte 9, 8) --------------------------
+export type LoginResponse = {
+  access_token: string;
+  token_type?: string;
+  pending_token?: string | null;
+  totp_required?: boolean;
+  totp_setup_required?: boolean;
+};
+
+/** Passwort-Login (OAuth2-Form). Bei TOTP-Pflicht ist ``access_token`` leer
+ * und ``pending_token``/``totp_required`` gesetzt (Punkt 9). */
+export const postLogin = async (username: string, password: string): Promise<LoginResponse> => {
+  const form = new URLSearchParams();
+  form.append("username", username);
+  form.append("password", password);
+  const res = await api.post("/login", form, {
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
+  return res.data as LoginResponse;
+};
+
+/** Session übernehmen: Token speichern, Rolle cachen, Listener informieren. */
+export const storeSession = async (accessToken: string) => {
+  localStorage.setItem("access_token", accessToken);
+  try {
+    const me = await fetchMe();
+    localStorage.setItem("me_username", me.username);
+    localStorage.setItem("me_role", me.role);
+  } catch {
+    // Profil laden ist optional – ohne Rolle bleibt die UI eingeschränkt
+  }
+  emitAuthChange();
+};
+
+/** Zweiter Login-Schritt: 6-stelligen TOTP-Code prüfen (Punkt 9). */
+export const loginWithTotp = async (pendingToken: string, code: string): Promise<LoginResponse> => {
+  const res = await api.post("/login/totp", { pending_token: pendingToken, code });
+  return res.data as LoginResponse;
+};
+
+export type TotpEnroll = { secret: string; otpauth_uri: string; qr_svg: string };
+
+/** TOTP-Einrichtung starten: Secret + QR-SVG holen. Ohne Body (nur
+ * Authorization-Header) = Self-Service für angemeldete Nutzer. */
+export const totpEnrollStart = async (pendingToken?: string | null): Promise<TotpEnroll> => {
+  const res = await api.post("/totp/enroll/start", { pending_token: pendingToken ?? null });
+  return res.data as TotpEnroll;
+};
+
+/** TOTP-Einrichtung bestätigen: Code prüfen, Secret speichern. */
+export const totpEnrollConfirm = async (
+  opts: { pendingToken?: string | null; secret: string; code: string },
+): Promise<LoginResponse> => {
+  const res = await api.post("/totp/enroll/confirm", {
+    pending_token: opts.pendingToken ?? null,
+    secret: opts.secret,
+    code: opts.code,
+  });
+  return res.data as LoginResponse;
+};
+
+/** 2FA eines Nutzers deaktivieren (admin-only; Wiederherstellungsweg). */
+export const totpDisableUser = async (userId: number) => {
+  const res = await api.post(`/users/${userId}/totp/disable`);
+  return res.data;
+};
+
+// ---- OAuth/OIDC (Punkt 8) ---------------------------------------------------
+export type OAuthProviderInfo = { id: string; name: string; issuer: string };
+
+/** Öffentliche Liste der konfigurierten OIDC-Anbieter (leer = keiner). */
+export const fetchOAuthProviders = async (): Promise<OAuthProviderInfo[]> => {
+  const res = await api.get("/auth/oauth/providers");
+  return res.data as OAuthProviderInfo[];
+};
+
+/** Kurzlebiges OAuth-Session-Cookie gegen ein volles Access-Token tauschen. */
+export const exchangeOAuthSession = async (): Promise<LoginResponse> => {
+  const res = await api.get("/auth/oauth/exchange");
+  return res.data as LoginResponse;
 };
 
 // ---- Settings (Punkt 43) -------------------------------------------------------

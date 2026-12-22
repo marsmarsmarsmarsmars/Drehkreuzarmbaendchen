@@ -4,6 +4,7 @@ import {
   issueBand,
   reportBandLoss,
   restoreBand,
+  useAuth,
 } from "../services/api.ts";
 import i18n from "../i18n/de.json";
 import IssueDialog from "./IssueDialog.jsx";
@@ -32,6 +33,10 @@ const BTN_DARK = `bg-moon-300 hover:bg-moon-200 text-black ${BTN}`;
 export default function BandTable({ bands, onChanged }) {
   const [dialog, setDialog] = useState(null); // { type: "issue"|"return"|"reserve"|"swap"|"history"|"cancelReserve"|"loss"|"restore", band }
   const [error, setError] = useState("");
+  // Punkt 10: Nur-Lesen-Rolle sieht keine Schreib-Aktionen (das Backend
+  // erzwingt es zusätzlich; hier geht es um Bedienbarkeit).
+  const { role } = useAuth();
+  const canWrite = role !== "readonly";
 
   const open = (type, band) => {
     setError("");
@@ -67,7 +72,7 @@ export default function BandTable({ bands, onChanged }) {
               <td className="p-2 whitespace-nowrap">{formatDateTime(b.issued_date)}</td>
               <td className="p-2 whitespace-nowrap">{formatDateTime(b.returned_date)}</td>
               <td className="p-2 whitespace-nowrap space-x-2">
-                {b.status === "verfügbar" && (
+                {canWrite && b.status === "verfügbar" && (
                   <>
                     <button onClick={() => open("issue", b)} className={BTN_PRIMARY}>
                       {i18n["dashboard.issue"]}
@@ -77,12 +82,12 @@ export default function BandTable({ bands, onChanged }) {
                     </button>
                   </>
                 )}
-                {b.status === "reserviert" && (
+                {canWrite && b.status === "reserviert" && (
                   <button onClick={() => open("cancelReserve", b)} className={BTN_DARK}>
                     {i18n["dashboard.cancelReserve"]}
                   </button>
                 )}
-                {b.status === "ausgegeben" && (
+                {canWrite && b.status === "ausgegeben" && (
                   <>
                     <button onClick={() => open("return", b)} className={BTN_DARK}>
                       {i18n["dashboard.return"]}
@@ -95,7 +100,7 @@ export default function BandTable({ bands, onChanged }) {
                     </button>
                   </>
                 )}
-                {b.status === "verlust" && (
+                {canWrite && b.status === "verlust" && (
                   <button onClick={() => open("restore", b)} className={BTN_PRIMARY}>
                     {i18n["dashboard.restore"]}
                   </button>

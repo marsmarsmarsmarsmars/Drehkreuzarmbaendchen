@@ -92,6 +92,31 @@ const GROUPS = [
       { key: "reminders.hours", type: "number", label: i18n["settings.groups.reminders.hours"] },
     ],
   },
+  {
+    // Runde 2 (Punkt 8): generischer OIDC-Client mit Presets
+    id: "oidc",
+    presets: [
+      { label: i18n["settings.groups.oidc.preset.dlrg"], issuer: "https://iam.dlrg.net/auth/realms/master" },
+      { label: i18n["settings.groups.oidc.preset.google"], issuer: "https://accounts.google.com" },
+      { label: i18n["settings.groups.oidc.preset.microsoft"], issuer: "https://login.microsoftonline.com/<tenant>/v2.0" },
+    ],
+    fields: [
+      { key: "oidc.enabled", type: "checkbox", label: i18n["settings.groups.oidc.enabled"] },
+      { key: "oidc.issuer", type: "text", label: i18n["settings.groups.oidc.issuer"], hint: i18n["settings.groups.oidc.hint"] },
+      { key: "oidc.client_id", type: "text", label: i18n["settings.groups.oidc.clientId"] },
+      { key: "oidc.client_secret", type: "password", secret: true, label: i18n["settings.groups.oidc.clientSecret"] },
+      { key: "oidc.scopes", type: "text", label: i18n["settings.groups.oidc.scopes"] },
+      { key: "oidc.redirect_uri", type: "text", label: i18n["settings.groups.oidc.redirectUri"] },
+      { key: "oidc.admin_idents", type: "text", label: i18n["settings.groups.oidc.adminIdents"] },
+    ],
+  },
+  {
+    // Runde 2 (Punkt 9): Zwei-Faktor-Authentisierung
+    id: "security",
+    fields: [
+      { key: "security.totp_admin_required", type: "checkbox", label: i18n["settings.groups.security.totpAdminRequired"], hint: i18n["settings.groups.security.hint"] },
+    ],
+  },
 ];
 
 const fieldId = (key) => `setting-${key.replace(/[^a-zA-Z0-9]+/g, "-")}`;
@@ -579,6 +604,22 @@ export default function Settings() {
           className="bg-moon-800 p-4 rounded mb-4 mt-4"
         >
           <p className="font-semibold mb-3">{i18n[`settings.groups.tab.${activeGroup.id}`]}</p>
+          {activeGroup.presets && (
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <span className="text-sm text-moon-200">{i18n["settings.groups.oidc.issuer"]}:</span>
+              {activeGroup.presets.map((preset) => (
+                <button
+                  key={preset.issuer}
+                  type="button"
+                  id={`oidc-preset-${preset.issuer.replace(/[^a-z0-9]+/gi, "-")}`}
+                  className="bg-moon-600 hover:bg-moon-500 text-white text-sm py-1 px-2 rounded"
+                  onClick={() => setSettingValue("oidc.issuer", preset.issuer)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="grid gap-3 md:grid-cols-2">
             {activeGroup.fields.map((field) =>
               field.type === "checkbox" ? (

@@ -17,3 +17,12 @@ def test_app_importiert_und_endpunkte_registriert():
     assert "/api/settings" in routes
     assert "/api/audit-log" in routes
     assert "/healthz" in routes
+    # Runde-2-Endpunkte (Punkte 9, 8)
+    assert "/api/login/totp" in routes
+    assert "/api/totp/enroll/start" in routes
+    assert "/api/totp/enroll/confirm" in routes
+    assert "/api/users/{user_id}/totp/disable" in routes
+    assert "/api/auth/oauth/providers" in routes
+    assert "/api/auth/oauth/{provider}/redirect" in routes
+    assert "/api/auth/oauth/{provider}/callback" in routes
+    assert "/api/auth/oauth/exchange" in routes

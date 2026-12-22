@@ -16,6 +16,7 @@ import UsersList from "./components/UsersList.jsx";
 import UserCreate from "./components/UserCreate.jsx";
 import UserEdit from "./components/UserEdit.jsx";
 import AuditLog from "./components/AuditLog.jsx";
+import SelfService from "./components/SelfService.jsx";
 import { useAuth } from "./services/api.ts";
 
 export default function App() {
@@ -38,6 +39,7 @@ export default function App() {
           <Route path="/people/:personId/edit" element={token ? <PersonEdit /> : <Navigate to="/login" replace />} />
           <Route path="/groups" element={token ? <Groups /> : <Navigate to="/login" replace />} />
           <Route path="/settings" element={token ? <Settings /> : <Navigate to="/login" replace />} />
+          <Route path="/selfservice" element={token ? <SelfService /> : <Navigate to="/login" replace />} />
           <Route
             path="/audit"
             element={

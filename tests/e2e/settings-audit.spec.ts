@@ -211,7 +211,7 @@ test.describe('Runde 1: Einstellungen, Audit-Log, Health-Check, Me/Logout', () =
     const adminToken = await ensureLoggedIn(page);
     const adminHeaders = { Authorization: `Bearer ${adminToken}` };
 
-    // Test-Nicht-Admin anlegen
+    // Test-Nicht-Admin anlegen (Legacy-Rolle "user" wird zu "staff" normalisiert, Punkt 10)
     const res = await request.post(`${API}/users`, {
       headers: adminHeaders,
       data: { username: GUEST_USERNAME, password: GUEST_PASSWORD, role: 'user' },
@@ -219,7 +219,7 @@ test.describe('Runde 1: Einstellungen, Audit-Log, Health-Check, Me/Logout', () =
     expect([200, 201], 'Nicht-Admin-Anlage fehlgeschlagen').toContain(res.status());
     const guest: any = await res.json();
     expect(guest.username).toBe(GUEST_USERNAME);
-    expect(guest.role).toBe('user');
+    expect(guest.role).toBe('staff');
 
     try {
       const guestToken = await apiLogin(request, GUEST_USERNAME, GUEST_PASSWORD);
@@ -230,7 +230,7 @@ test.describe('Runde 1: Einstellungen, Audit-Log, Health-Check, Me/Logout', () =
       expect(meRes.status()).toBe(200);
       const me: any = await meRes.json();
       expect(me.username).toBe(GUEST_USERNAME);
-      expect(me.role).toBe('user');
+      expect(me.role).toBe('staff');
 
       // Geschützte Admin-Endpoints -> 403
       const settingsRes = await request.get(`${API}/settings`, { headers: guestHeaders });
