@@ -9,6 +9,8 @@ import {
   updateSettings,
   useAuth,
 } from "../services/api.ts";
+import WebhookManager from "./WebhookManager.jsx";
+import TemplatesEditor from "./TemplatesEditor.jsx";
 import i18n from "../i18n/de.json";
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -43,6 +45,7 @@ const GROUPS = [
     fields: [
       { key: "email.enabled", type: "checkbox", label: i18n["settings.groups.email.enabled"] },
       { key: "email.from", type: "text", label: i18n["settings.groups.email.from"] },
+      { key: "email.admin_recipients", type: "text", label: i18n["settings.groups.email.adminRecipients"], hint: i18n["settings.groups.email.adminRecipientsHint"] },
       { key: "email.smtp_host", type: "text", label: i18n["settings.groups.email.smtpHost"] },
       { key: "email.smtp_port", type: "number", label: i18n["settings.groups.email.smtpPort"] },
       { key: "email.smtp_user", type: "text", label: i18n["settings.groups.email.smtpUser"] },
@@ -51,20 +54,35 @@ const GROUPS = [
     ],
   },
   {
+    // Runde 3 (Punkt 1): Ereignis-Hooks mit Toggle pro Typ
+    id: "events",
+    fields: [
+      { key: "events.issue", type: "checkbox", label: i18n["settings.groups.events.issue"], hint: i18n["settings.groups.events.hint"] },
+      { key: "events.return", type: "checkbox", label: i18n["settings.groups.events.return"] },
+      { key: "events.loss", type: "checkbox", label: i18n["settings.groups.events.loss"] },
+      { key: "events.person_created", type: "checkbox", label: i18n["settings.groups.events.personCreated"] },
+      { key: "events.reminder", type: "checkbox", label: i18n["settings.groups.events.reminder"] },
+    ],
+  },
+  {
+    // Runde 3 (Punkt 2): E-Mail-Vorlagen-Editor (eigene Komponente)
+    id: "templates",
+    custom: "templates",
+    fields: [],
+  },
+  {
+    // Runde 3 (Punkt 21): Webhook-Manager (eigene Komponente)
+    id: "webhooks",
+    custom: "webhooks",
+    fields: [],
+  },
+  {
     id: "nextcloud",
     fields: [
       { key: "nextcloud.enabled", type: "checkbox", label: i18n["settings.groups.nextcloud.enabled"] },
       { key: "nextcloud.url", type: "text", label: i18n["settings.groups.nextcloud.url"] },
       { key: "nextcloud.folder", type: "text", label: i18n["settings.groups.nextcloud.folder"] },
       { key: "nextcloud.token", type: "password", secret: true, label: i18n["settings.groups.nextcloud.token"] },
-    ],
-  },
-  {
-    id: "webhooks",
-    fields: [
-      { key: "webhooks.enabled", type: "checkbox", label: i18n["settings.groups.webhooks.enabled"] },
-      { key: "webhooks.url", type: "text", label: i18n["settings.groups.webhooks.url"] },
-      { key: "webhooks.events", type: "text", label: i18n["settings.groups.webhooks.events"] },
     ],
   },
   {
@@ -89,6 +107,18 @@ const GROUPS = [
     id: "reminders",
     fields: [
       { key: "reminders.enabled", type: "checkbox", label: i18n["settings.groups.reminders.enabled"] },
+      {
+        key: "reminders.days",
+        type: "number",
+        label: i18n["settings.groups.reminders.days"],
+        hint: i18n["settings.groups.reminders.daysHint"],
+      },
+      {
+        key: "reminders.time",
+        type: "text",
+        label: i18n["settings.groups.reminders.time"],
+        hint: i18n["settings.groups.reminders.timeHint"],
+      },
       { key: "reminders.hours", type: "number", label: i18n["settings.groups.reminders.hours"] },
     ],
   },
@@ -598,7 +628,12 @@ export default function Settings() {
         </>
       )}
 
-      {activeGroup && (
+      {activeGroup?.custom === "webhooks" && (
+        <WebhookManager settings={settings} onSaved={loadSettings} />
+      )}
+      {activeGroup?.custom === "templates" && <TemplatesEditor onSaved={loadSettings} />}
+
+      {activeGroup && !activeGroup.custom && (
         <form
           onSubmit={handleSaveSettings}
           className="bg-moon-800 p-4 rounded mb-4 mt-4"

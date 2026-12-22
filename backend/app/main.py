@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import auth, crud, i18n, models, oidc, scheduler, totp
+from . import auth, crud, i18n, models, notify, oidc, scheduler, totp
 from .models import (
     AuditLogPage,
     AuditLogRead,
@@ -34,6 +34,7 @@ from .models import (
     BandRead,
     IssueCreate,
     IssueRead,
+    NotificationPage,
     NumberRangeCreate,
     NumberRangeRead,
     NumberRangeUpdate,
@@ -55,6 +56,7 @@ from .models import (
     TrainingGroupRead,
     UserCreate,
     UserRead,
+    WebhookTarget,
 )
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -210,6 +212,9 @@ def _apply_migration() -> None:
             cols = columns("issues")
             if "person_id" not in cols:
                 conn.execute(text("ALTER TABLE issues ADD COLUMN person_id INTEGER REFERENCES persons (id)"))
+            # Runde 3 (Punkt 3): Duplikat-Schutz für Rückgabe-Erinnerungen
+            if "reminder_sent_at" not in cols:
+                conn.execute(text("ALTER TABLE issues ADD COLUMN reminder_sent_at DATETIME"))
 
         # ---- export_meta ----------------------------------------------------
         if "export_meta" in tables:
@@ -842,16 +847,22 @@ def issue_band(band_id: int, payload: IssueCreate, request: Request, db: Session
     if payload.person_id is not None:
         person = crud.get_person(db, payload.person_id)
         person_name = person.full_name
+    band = crud.get_band(db, band_id)
     issue = crud.issue_band(db, band_id, current_user.id, person=person, person_name=person_name)
     _audit(db, "band.issue", current_user, entity="band", entity_id=band_id, detail={"person_name": person_name}, request=request)
+    # Runde 3 (Punkte 1/2/21): Ereignis-Hook (E-Mail/Webhook laufen asynchron)
+    notify.enqueue_event("issue", _notify_context(db, current_user, person=person, band_number=band.number))
     return issue
 
 
 @app.post("/api/bands/{band_id}/return", response_model=IssueRead)
 def return_band(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_write_access(current_user)
+    band = crud.get_band(db, band_id)
+    person = band.person
     ret = crud.return_band(db, band_id, current_user.id)
     _audit(db, "band.return", current_user, entity="band", entity_id=band_id, request=request)
+    notify.enqueue_event("return", _notify_context(db, current_user, person=person, band_number=band.number))
     return ret
 
 
@@ -875,8 +886,13 @@ def cancel_reserve_endpoint(band_id: int, request: Request, db: Session = Depend
 @app.post("/api/bands/{band_id}/loss", response_model=IssueRead)
 def loss_band_endpoint(band_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_write_access(current_user)
+    band = crud.get_band(db, band_id)
+    person = band.person
     ret = crud.lose_band(db, band_id, current_user.id)
     _audit(db, "band.loss", current_user, entity="band", entity_id=band_id, request=request)
+    # Punkt 7: Verlust erzeugt zusätzlich eine In-App-Benachrichtigung
+    # (erledigt der Notify-Worker für Ereignis „loss“).
+    notify.enqueue_event("loss", _notify_context(db, current_user, person=person, band_number=band.number))
     return ret
 
 
@@ -968,10 +984,45 @@ def _is_secret_key(key: str) -> bool:
 
 def _mask_settings(values: dict) -> dict:
     """Secrets werden als „***“ (gesetzt) bzw. ``None`` (nicht gesetzt) maskiert."""
-    return {
+    masked = {
         key: ("***" if _is_secret_key(key) and value not in (None, "") else value)
         for key, value in values.items()
     }
+    # Runde 3 (Punkt 21): Webhook-Geheimnisse in der Liste maskieren.
+    if isinstance(masked.get("webhooks.list"), list):
+        masked["webhooks.list"] = [
+            {
+                **entry,
+                "secret": "***" if isinstance(entry, dict) and entry.get("secret") else "",
+            }
+            if isinstance(entry, dict)
+            else entry
+            for entry in masked["webhooks.list"]
+        ]
+    return masked
+
+
+def _merge_webhook_secrets(db: Session, new_list) -> list:
+    """Beim Speichern: Einträge ohne/„***“-Geheimnis behalten das gespeicherte
+    Geheimnis (Vergleich über die URL, case-insensitive)."""
+    raw = crud.get_setting_value(db, "webhooks.list")
+    existing = {}
+    if isinstance(raw, list):
+        existing = {
+            str(entry.get("url", "")).strip().lower(): str(entry.get("secret") or "")
+            for entry in raw
+            if isinstance(entry, dict)
+        }
+    merged = []
+    for entry in new_list or []:
+        if not isinstance(entry, dict):
+            continue
+        entry = dict(entry)
+        secret = entry.get("secret")
+        if secret in (None, "", "***"):
+            entry["secret"] = existing.get(str(entry.get("url", "")).strip().lower(), "")
+        merged.append(entry)
+    return merged
 
 
 @app.get("/api/settings")
@@ -988,8 +1039,11 @@ def put_settings(payload: SettingUpdate, request: Request, db: Session = Depends
     Konvention: leerer String = unverändert, ``None`` = leeren.
     """
     _require_admin(current_user)
-    updated = crud.update_settings(db, payload.settings)
-    changed = [key for key, value in payload.settings.items() if value != ""]
+    settings = dict(payload.settings)
+    if isinstance(settings.get("webhooks.list"), list):
+        settings["webhooks.list"] = _merge_webhook_secrets(db, settings["webhooks.list"])
+    updated = crud.update_settings(db, settings)
+    changed = [key for key, value in settings.items() if value != ""]
     _audit(db, "settings.update", current_user, entity="settings", detail={"keys": changed}, request=request)
     return _mask_settings(updated)
 
@@ -1021,6 +1075,157 @@ def audit_log_endpoint(
     return AuditLogPage(**page)
 
 
+# ---------------------------------------------------------------------------
+# Benachrichtigungen & Kommunikation (Runde 3: Punkte 1, 2, 3, 21)
+# ---------------------------------------------------------------------------
+
+def _notify_context(
+    db: Session,
+    current_user: models.User | None,
+    person: models.Person | None = None,
+    band_number: int | str | None = None,
+) -> dict:
+    """Kontext für Ereignis-Hooks/E-Mails: Platzhalter {name}, {band},
+    {person}, {datum} (+ intern ``email``/``actor``)."""
+    name = person.full_name if person is not None else (current_user.username if current_user else "")
+    return {
+        "name": name or "",
+        "band": "" if band_number is None else str(band_number),
+        "person": name or "",
+        "datum": datetime.now().strftime("%d.%m.%Y"),
+        "email": person.email if person is not None else None,
+        "actor": current_user.username if current_user else "",
+    }
+
+
+@app.get("/api/notifications", response_model=NotificationPage)
+def list_notifications(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+    unread: bool = Query(False),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """In-App-Benachrichtigungen (Punkt 7): eigene + (für Admins) globale."""
+    page = crud.get_notifications(
+        db,
+        user_id=current_user.id,
+        is_admin=current_user.role == "admin",
+        unread_only=unread,
+        limit=limit,
+        offset=offset,
+    )
+    return NotificationPage(**page)
+
+
+@app.get("/api/notifications/unread-count")
+def unread_notification_count(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Anzahl ungelesener Benachrichtigungen (Glocke/Badge im Frontend)."""
+    return {"unread": crud.count_unread_notifications(db, current_user.id, current_user.role == "admin")}
+
+
+@app.post("/api/notifications/read-all")
+def read_all_notifications(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Alle sichtbaren Benachrichtigungen als gelesen markieren."""
+    count = crud.mark_all_notifications_read(db, current_user.id, current_user.role == "admin")
+    _audit(db, "notifications.read_all", current_user, detail={"count": count}, request=request)
+    return {"detail": f"{count} Benachrichtigungen als gelesen markiert", "count": count}
+
+
+@app.delete("/api/notifications/{notification_id}")
+def delete_notification_endpoint(notification_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Eine Benachrichtigung löschen."""
+    if not crud.delete_notification(db, notification_id, current_user.id, current_user.role == "admin"):
+        raise HTTPException(status_code=404, detail="Benachrichtigung nicht gefunden")
+    _audit(db, "notifications.delete", current_user, entity="notification", entity_id=notification_id, request=request)
+    return {"detail": "Benachrichtigung gelöscht"}
+
+
+@app.get("/api/email-templates")
+def email_templates_endpoint(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """E-Mail-Vorlagen (Punkt 2): aktive bzw. Standard-Vorlage je Ereignis."""
+    _require_admin(current_user)
+    result = {}
+    for event in notify.EVENTS:
+        active = notify.get_template(db, event)
+        default = notify.DEFAULT_TEMPLATES.get(event, {"subject": "", "body": ""})
+        result[event] = {
+            "subject": active["subject"],
+            "body": active["body"],
+            "is_custom": active != default,
+            "default_subject": default["subject"],
+            "default_body": default["body"],
+        }
+    return result
+
+
+@app.post("/api/notify/test-email")
+async def test_email_endpoint(payload: dict = None, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Test-Mail senden (Punkt 1): an die angegebene Adresse oder die
+    Admin-Empfängerliste. Antwortigt mit 400, wenn der Versand fehlschlägt."""
+    _require_admin(current_user)
+    cfg = notify.email_config(db)
+    if cfg is None:
+        raise HTTPException(status_code=400, detail="E-Mail-Versand ist nicht aktiviert oder SMTP-Host fehlt")
+    to = (payload or {}).get("to")
+    recipients = [to] if to else notify._split_recipients(crud.get_setting_value(db, "email.admin_recipients"))
+    if not recipients:
+        raise HTTPException(status_code=400, detail="Keine Empfänger angegeben (Feld „to“ oder Admin-Empfängerliste)")
+    context = {
+        "name": current_user.username,
+        "band": "",
+        "person": "",
+        "datum": datetime.now().strftime("%d.%m.%Y"),
+        "email": None,
+        "actor": current_user.username,
+    }
+    template = notify.get_template(db, "issue")
+    subject = notify.render_template(template["subject"], context)
+    body = notify.render_template(template["body"], context)
+    try:
+        await asyncio.to_thread(notify.send_email_sync, cfg, recipients, subject, body)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Versand fehlgeschlagen: {exc}")
+    _audit(db, "notify.test_email", current_user, detail={"recipients": len(recipients)}, request=None)
+    return {"detail": f"Test-Mail an {len(recipients)} Empfänger gesendet", "count": len(recipients)}
+
+
+@app.post("/api/notify/test-webhook")
+async def test_webhook_endpoint(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Test-Event an alle konfigurierten Webhooks senden (Punkt 21)."""
+    _require_admin(current_user)
+    targets = notify.get_webhook_targets(db)
+    if not targets:
+        raise HTTPException(status_code=400, detail="Keine Webhooks konfiguriert (oder Webhooks deaktiviert)")
+    results = []
+    for target in targets:
+        payload = {
+            "event": "test",
+            "ts": datetime.utcnow().isoformat() + "Z",
+            "actor": current_user.username,
+            "payload": {"name": "Test-Event", "band": "", "person": "", "datum": datetime.now().strftime("%d.%m.%Y")},
+        }
+        try:
+            await asyncio.to_thread(notify.post_webhook_sync, target, payload)
+            results.append({"name": target["name"] or target["url"], "ok": True})
+        except Exception as exc:
+            results.append({"name": target["name"] or target["url"], "ok": False, "error": str(exc)})
+    _audit(db, "notify.test_webhook", current_user, detail={"results": results}, request=None)
+    ok = all(r["ok"] for r in results)
+    return {"detail": "Webhook-Test abgeschlossen", "results": results, "ok": ok}
+
+
+@app.post("/api/reminders/run")
+def run_reminders_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Rückgabe-Erinnerung manuell anstoßen (Punkt 3; nutzt die
+    Konfiguration ``reminders.days``)."""
+    _require_admin(current_user)
+    count = notify.run_reminders(db)
+    _audit(db, "reminders.run", current_user, detail={"reminded": count}, request=request)
+    return {"detail": f"{count} Erinnerungen erzeugt", "reminded": count}
+
+
+
 @app.get("/healthz")
 def healthz_endpoint(db: Session = Depends(get_db)):
     """Öffentlicher Health-Check (Punkt 49): Datenbank, Scheduler,
@@ -1050,6 +1255,10 @@ def start_background_tasks():
     # The frontend should prompt the user to create the first account.
     loop = asyncio.get_event_loop()
     loop.create_task(scheduler.export_worker(SessionLocal))
+    # Runde 3: Benachrichtigungs-Worker (E-Mail/Webhooks, Punkt 1/21) und
+    # tägliche Rückgabe-Erinnerung (Punkt 3).
+    notify.start_worker(SessionLocal)
+    loop.create_task(scheduler.reminder_worker(SessionLocal))
 
 
 # ---------------------------------------------------------------------------
@@ -1089,6 +1298,8 @@ def create_person_endpoint(person: PersonCreate, request: Request, db: Session =
         email=person.email,
     )
     _audit(db, "person.create", current_user, entity="person", entity_id=created.id, detail={"name": created.full_name}, request=request)
+    # Runde 3 (Punkte 1/2/21): Ereignis-Hook „person_created“
+    notify.enqueue_event("person_created", _notify_context(db, current_user, person=created))
     return created
 
 
@@ -1154,6 +1365,8 @@ def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, re
         )
     issue = crud.issue_band(db, band.id, current_user.id, person=person)
     _audit(db, "band.issue", current_user, entity="band", entity_id=band.id, detail={"person_name": person.full_name}, request=request)
+    # Runde 3 (Punkte 1/2/21): Ereignis-Hook (E-Mail/Webhooks laufen asynchron)
+    notify.enqueue_event("issue", _notify_context(db, current_user, person=person, band_number=band.number))
     return issue
 
 

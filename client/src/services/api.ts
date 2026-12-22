@@ -436,3 +436,92 @@ export const fetchHealthz = async () => {
   const res = await api.get("/healthz", { baseURL: "" });
   return res.data as HealthInfo;
 };
+
+// ---- Benachrichtigungen (Runde 3: Punkte 1, 2, 3, 7, 21) ----------------------------
+export type NotificationEntry = {
+  id: number;
+  ts: string;
+  user_id: number | null;
+  type: string;
+  message: string;
+  read: boolean;
+};
+
+export type NotificationPage = {
+  items: NotificationEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  unread: number;
+};
+
+/** In-App-Benachrichtigungen (Punkt 7), neueste zuerst. */
+export const fetchNotifications = async (opts: { unread?: boolean; limit?: number; offset?: number } = {}) => {
+  const params: Record<string, string | number | boolean> = {
+    limit: opts.limit ?? 50,
+    offset: opts.offset ?? 0,
+  };
+  if (opts.unread) params.unread = true;
+  const res = await api.get("/notifications", { params });
+  return res.data as NotificationPage;
+};
+
+/** Anzahl ungelesener Benachrichtigungen (Glocke im Header). */
+export const fetchUnreadCount = async (): Promise<number> => {
+  const res = await api.get("/notifications/unread-count");
+  return (res.data as { unread: number }).unread ?? 0;
+};
+
+/** Alle sichtbaren Benachrichtigungen als gelesen markieren. */
+export const markAllNotificationsRead = async (): Promise<number> => {
+  const res = await api.post("/notifications/read-all");
+  return (res.data as { count: number }).count ?? 0;
+};
+
+/** Eine Benachrichtigung löschen. */
+export const deleteNotification = async (id: number) => {
+  await api.delete(`/notifications/${id}`);
+};
+
+// ---- E-Mail-Vorlagen (Punkt 2) -----------------------------------------------------
+export type EmailTemplate = {
+  subject: string;
+  body: string;
+  is_custom: boolean;
+  default_subject: string;
+  default_body: string;
+};
+
+/** Aktive bzw. Standard-Vorlage je Ereignis (admin-only). */
+export const fetchEmailTemplates = async (): Promise<Record<string, EmailTemplate>> => {
+  const res = await api.get("/email-templates");
+  return res.data as Record<string, EmailTemplate>;
+};
+
+/** Vorlagen speichern (Nutzt die Settings-Konvention templates.<ereignis>). */
+export const saveEmailTemplates = async (templates: Record<string, { subject: string; body: string }>) => {
+  const changed: Record<string, unknown> = {};
+  for (const [event, value] of Object.entries(templates)) {
+    changed[`templates.${event}`] = value;
+  }
+  return updateSettings(changed);
+};
+
+/** Test-Mail senden (Punkt 1). */
+export const sendTestEmail = async (to?: string) => {
+  const res = await api.post("/notify/test-email", to ? { to } : {});
+  return res.data;
+};
+
+/** Test-Event an alle Webhooks senden (Punkt 21). */
+export const sendTestWebhook = async (): Promise<{ ok: boolean; results: { name: string; ok: boolean; error?: string }[] }> => {
+  const res = await api.post("/notify/test-webhook");
+  return res.data;
+};
+
+/** Rückgabe-Erinnerung manuell anstoßen (Punkt 3). */
+export const runRemindersNow = async (): Promise<number> => {
+  const res = await api.post("/reminders/run");
+  return (res.data as { reminded: number }).reminded ?? 0;
+};
+

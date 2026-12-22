@@ -22,6 +22,7 @@ from datetime import datetime, date
 from typing import Optional, List
 
 from sqlalchemy import (
+    Boolean,
     Column,
     Integer,
     String,
@@ -166,6 +167,9 @@ class Issue(Base):
     person_name = Column(String, nullable=False)
     person_id = Column(Integer, ForeignKey("persons.id"), nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+    # Runde 3 (Punkt 3): Zeitstempel der letzten Rückgabe-Erinnerung für
+    # diese Ausgabe; verhindert Duplikate (erneute Erinnerung nach 7 Tagen).
+    reminder_sent_at = Column(DateTime, nullable=True)
 
     band = relationship("Band", back_populates="issues")
     user = relationship("User", back_populates="issues")
@@ -226,6 +230,21 @@ class AuditLog(Base):
     entity_id = Column(Integer, nullable=True)
     detail = Column(Text, nullable=True)  # JSON-encoded
     ip = Column(String, nullable=True)
+
+
+class Notification(Base):
+    """In-App-Benachrichtigungszentrum (Runde 3, Punkt 7).
+
+    ``user_id`` ist ``NULL`` für Benachrichtigungen, die allen Admins
+    gelten (Verlust, Erinnerung, Webhook-Fehler); sonst konkrete Nutzer.
+    """
+    __tablename__ = "notifications"
+    id = Column(Integer, primary_key=True, index=True)
+    ts = Column(DateTime, nullable=False, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    type = Column(String, nullable=False, index=True)
+    message = Column(Text, nullable=False)
+    read = Column(Boolean, nullable=False, default=False)
 
 
 # ---------------------------------------------------------------------------
@@ -492,3 +511,29 @@ class AuditLogPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class NotificationRead(BaseModel):
+    """In-App-Benachrichtigung (Runde 3, Punkt 7)."""
+    id: int
+    ts: datetime
+    user_id: Optional[int] = None
+    type: str
+    message: str
+    read: bool
+
+
+class NotificationPage(BaseModel):
+    items: List[NotificationRead]
+    total: int
+    limit: int
+    offset: int
+    unread: int
+
+
+class WebhookTarget(BaseModel):
+    """Ein konfigurierter Webhook (Runde 3, Punkt 21)."""
+    name: str = ""
+    url: str
+    events: List[str] = []
+    secret: str = ""

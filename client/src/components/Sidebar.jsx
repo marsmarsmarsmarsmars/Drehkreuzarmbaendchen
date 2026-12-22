@@ -37,6 +37,7 @@ export default function Sidebar() {
                   ],
           },
           { label: i18n["menu.groups"], to: "/groups" },
+          { label: i18n["menu.notifications"], to: "/notifications" },
           {
             label: i18n["menu.settings"],
             to: "/settings",

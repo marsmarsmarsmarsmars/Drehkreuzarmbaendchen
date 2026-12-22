@@ -17,6 +17,8 @@ import UserCreate from "./components/UserCreate.jsx";
 import UserEdit from "./components/UserEdit.jsx";
 import AuditLog from "./components/AuditLog.jsx";
 import SelfService from "./components/SelfService.jsx";
+import Notifications from "./components/Notifications.jsx";
+import NotificationBell from "./components/NotificationBell.jsx";
 import { useAuth } from "./services/api.ts";
 
 export default function App() {
@@ -25,6 +27,7 @@ export default function App() {
   return (
     <div className="flex h-screen">
       <Sidebar />
+      {token && <NotificationBell />}
       <div className="flex-1 min-w-0 overflow-auto p-4 md:ml-64">
         <Routes>
           <Route path="/" element={<Login />} />
@@ -38,6 +41,7 @@ export default function App() {
           <Route path="/people/import" element={token ? <PeopleImport /> : <Navigate to="/login" replace />} />
           <Route path="/people/:personId/edit" element={token ? <PersonEdit /> : <Navigate to="/login" replace />} />
           <Route path="/groups" element={token ? <Groups /> : <Navigate to="/login" replace />} />
+          <Route path="/notifications" element={token ? <Notifications /> : <Navigate to="/login" replace />} />
           <Route path="/settings" element={token ? <Settings /> : <Navigate to="/login" replace />} />
           <Route path="/selfservice" element={token ? <SelfService /> : <Navigate to="/login" replace />} />
           <Route
