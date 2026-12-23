@@ -86,6 +86,22 @@ const GROUPS = [
     ],
   },
   {
+    id: "backup",
+    fields: [
+      {
+        key: "backup.time",
+        type: "text",
+        label: i18n["settings.groups.backup.time"],
+        hint: i18n["settings.groups.backup.hint"],
+      },
+      {
+        key: "backup.retention_days",
+        type: "number",
+        label: i18n["settings.groups.backup.retentionDays"],
+      },
+    ],
+  },
+  {
     id: "thresholds",
     fields: [
       { key: "thresholds.low_bands", type: "number", label: i18n["settings.groups.thresholds.lowBands"] },

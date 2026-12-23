@@ -1,10 +1,12 @@
-"""Background jobs: JSON/CSV-Export nach 30 min Idle (Punkt 14/43) und
-tägliche Rückgabe-Erinnerung (Runde 3, Punkt 3).
+"""Background jobs: JSON/CSV/XLSX-Export nach 30 min Idle (Punkt 14/43/17),
+tägliche Rückgabe-Erinnerung (Runde 3, Punkt 3) und tägliche Wartung
+(Runde 4: SQLite-Backup Punkt 24, Integritätsprüfung Punkt 45).
 
 The job runs in an ``asyncio`` task started from ``main.py``.  It checks the
 ``export_meta.last_change`` column every minute.  If the timestamp is older than
 30 minutes, the export is written to ``backend/export/`` and the column is
-cleared.
+cleared.  Nach erfolgreichem Export wird (Punkt 16) automatisch zu Nextcloud
+hochgeladen, falls konfiguriert.
 """
 
 import asyncio
@@ -17,7 +19,7 @@ from typing import List
 
 from sqlalchemy.orm import Session
 
-from . import crud, models, notify
+from . import backup, crud, models, nextcloud, notify, xlsxio
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,7 @@ EXPORT_INTERVAL = timedelta(minutes=30)
 # Status for the public /healthz endpoint (item 49).
 RUNNING = False
 LAST_EXPORT: datetime | None = None
+LAST_NEXTCLOUD_UPLOAD: datetime | None = None
 
 
 def _export_interval(db: Session) -> timedelta:
@@ -41,7 +44,7 @@ def _export_interval(db: Session) -> timedelta:
 
 
 async def _export_task(db: Session) -> None:
-    """Write JSON and CSV files based on current band status."""
+    """Write JSON, CSV and XLSX files based on current band status."""
     os.makedirs(EXPORT_DIR, exist_ok=True)
     data: List[dict] = crud.generate_export_data(db)
 
@@ -82,6 +85,48 @@ async def _export_task(db: Session) -> None:
 
     global LAST_EXPORT
     LAST_EXPORT = datetime.utcnow()
+
+    # XLSX-Export (Punkt 17, Runde 4) – darf den JSON/CSV-Export nie brechen
+    try:
+        xlsx_bytes = xlsxio.write_export_xlsx(db)
+        xlsx_path = os.path.join(EXPORT_DIR, "export.xlsx")
+        with open(xlsx_path, "wb") as f:
+            f.write(xlsx_bytes)
+    except Exception:
+        logger.exception("XLSX-Export fehlgeschlagen")
+
+    # Automatischer Nextcloud-Upload (Punkt 16, Runde 4)
+    _maybe_upload_nextcloud(db)
+
+
+def _maybe_upload_nextcloud(db: Session) -> None:
+    """Lädt die Export-Dateien zu Nextcloud hoch, falls konfiguriert.
+
+    Fehler führen zu einer Benachrichtigung (Punkt 7) + Audit-Log (Punkt 44),
+    brechen aber den Export-Worker nie ab.
+    """
+    global LAST_NEXTCLOUD_UPLOAD
+    try:
+        if nextcloud.get_config(db) is None:
+            return
+        files: dict = {}
+        for name in ("export.json", "export.csv", "export.xlsx"):
+            path = os.path.join(EXPORT_DIR, name)
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    files[name] = f.read()
+        if not files:
+            return
+        uploaded = nextcloud.upload_files(db, files)
+        nextcloud.record_success(db, uploaded)
+        LAST_NEXTCLOUD_UPLOAD = datetime.utcnow()
+    except Exception as exc:
+        logger.warning("Nextcloud-Upload fehlgeschlagen: %s", exc)
+        try:
+            nextcloud.notify_failure(db, str(exc))
+            crud.add_audit_log(db, action="nextcloud.upload_failed", detail={"error": str(exc)})
+        except Exception:
+            logger.exception("Fehler-Meldung für Nextcloud-Upload schlug fehl")
 
 
 async def export_worker(db_factory) -> None:
@@ -130,6 +175,65 @@ async def reminder_worker(db_factory) -> None:
             _maybe_run_daily_reminders(db_factory)
         except Exception:
             logger.exception("Erinnerungs-Worker fehlgeschlagen")
+
+
+# ---------------------------------------------------------------------------
+# Tägliche Wartung (Runde 4: SQLite-Backup, Punkt 24; Integrität, Punkt 45)
+# ---------------------------------------------------------------------------
+
+async def maintenance_worker(db_factory) -> None:
+    """Täglicher Wartungslauf: Backup + Integritätsprüfung.
+
+    Uhrzeit über Setting ``backup.time`` (Default 03:00, lokale Zeit);
+    Läuft nur einmal pro Tag (Setting ``backup.last_run``).
+    """
+    while True:
+        await asyncio.sleep(60)
+        try:
+            _maybe_run_daily_maintenance(db_factory)
+        except Exception:
+            logger.exception("Wartungs-Worker fehlgeschlagen")
+
+
+def _maybe_run_daily_maintenance(db_factory) -> None:
+    db: Session = db_factory()
+    try:
+        time_raw = crud.get_setting_value(db, "backup.time")
+        try:
+            hour_str, minute_str = str(time_raw or "03:00").split(":")
+            backup_minute = int(hour_str) * 60 + int(minute_str)
+        except (ValueError, AttributeError):
+            backup_minute = 3 * 60
+        now = datetime.now()
+        if now.hour * 60 + now.minute < backup_minute:
+            return
+        today = now.date().isoformat()
+        if crud.get_setting_value(db, "backup.last_run") == today:
+            return
+        # Vorab sichern, damit ein Fehler nicht zu Mehrfachläufen führt.
+        crud.update_settings(db, {"backup.last_run": today})
+
+        # Punkt 24: SQLite-Backup (VACUUM INTO) + Aufbewahrung
+        try:
+            info = backup.run_backup(db)
+            logger.info("Tägliches Backup OK: %s", info.get("path"))
+        except Exception as exc:
+            logger.warning("Tägliches Backup fehlgeschlagen: %s", exc)
+            try:
+                crud.add_notification(db, "backup_error", f"Tägliches Backup fehlgeschlagen: {exc}")
+                crud.add_audit_log(db, action="backup.failed", detail={"error": str(exc)})
+            except Exception:
+                logger.exception("Fehler-Meldung für Backup schlug fehl")
+
+        # Punkt 45: Integritätsprüfung (Alarm + Wiederherstellungs-Vorschlag)
+        try:
+            result = backup.run_integrity_check(db)
+            if not result.get("ok"):
+                logger.error("Integritätsprüfung: BEFUND (%s)", result.get("result"))
+        except Exception:
+            logger.exception("Integritätsprüfung fehlgeschlagen")
+    finally:
+        db.close()
 
 
 def _maybe_run_daily_reminders(db_factory) -> None:

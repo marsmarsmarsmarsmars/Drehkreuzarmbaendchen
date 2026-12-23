@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { fetchBands, exportData, fetchHealthz } from "../services/api.ts";
+import { fetchBands, exportData, fetchReport, fetchHealthz } from "../services/api.ts";
 import BandTable from "./BandTable.jsx";
 import i18n from "../i18n/de.json";
 
@@ -48,15 +48,36 @@ export default function Dashboard() {
           ? data
           : new Blob(
               [typeof data === "string" ? data : JSON.stringify(data, null, 2)],
-              { type: format === "csv" ? "text/csv" : "application/json" }
+              { type: format === "csv" ? "text/csv" : format === "xlsx"
+                  ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  : "application/json" }
             );
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = format === "csv" ? "armbaendchen.csv" : "armbaendchen.json";
+      a.download =
+        format === "csv" ? "armbaendchen.csv"
+        : format === "xlsx" ? "export.xlsx"
+        : "armbaendchen.json";
       a.click();
       URL.revokeObjectURL(url);
       setLastExport(new Date().toLocaleString("de-DE"));
+      setError("");
+    } catch (e) {
+      setError(e.response?.data?.detail || i18n["error.generic"]);
+    }
+  };
+
+  // PDF-Bericht herunterladen (Punkt 18, Admin)
+  const handleReport = async (kind) => {
+    try {
+      const blob = await fetchReport(kind);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = kind === "daily" ? "tagesbericht.pdf" : "wochenbericht.pdf";
+      a.click();
+      URL.revokeObjectURL(url);
       setError("");
     } catch (e) {
       setError(e.response?.data?.detail || i18n["error.generic"]);
@@ -78,6 +99,27 @@ export default function Dashboard() {
           className="bg-moon-600 hover:bg-moon-500 text-white py-1 px-3 rounded"
         >
           {i18n["dashboard.exportCsv"]}
+        </button>
+        <button
+          id="export-xlsx-button"
+          onClick={() => handleExport("xlsx")}
+          className="bg-moon-600 hover:bg-moon-500 text-white py-1 px-3 rounded"
+        >
+          {i18n["dashboard.exportXlsx"]}
+        </button>
+        <button
+          id="report-daily-button"
+          onClick={() => handleReport("daily")}
+          className="bg-moon-700 hover:bg-moon-600 text-white py-1 px-3 rounded"
+        >
+          {i18n["dashboard.reportDaily"]}
+        </button>
+        <button
+          id="report-weekly-button"
+          onClick={() => handleReport("weekly")}
+          className="bg-moon-700 hover:bg-moon-600 text-white py-1 px-3 rounded"
+        >
+          {i18n["dashboard.reportWeekly"]}
         </button>
         {lastExport && (
           <span className="text-sm">{i18n["dashboard.lastExport"].replace("{{time}}", lastExport)}</span>
@@ -116,6 +158,18 @@ export default function Dashboard() {
               {health.last_export
                 ? new Date(health.last_export).toLocaleString("de-DE")
                 : i18n["health.lastExport.none"]}
+            </span>
+            <span>
+              {i18n["health.lastBackup"]}:{" "}
+              {health.last_backup
+                ? new Date(health.last_backup).toLocaleString("de-DE")
+                : i18n["health.lastBackup.none"]}
+            </span>
+            <span>
+              {i18n["health.lastNextcloudUpload"]}:{" "}
+              {health.last_nextcloud_upload
+                ? new Date(health.last_nextcloud_upload).toLocaleString("de-DE")
+                : i18n["health.lastNextcloudUpload.none"]}
             </span>
             <span>
               {i18n["health.version"]}: {health.version}

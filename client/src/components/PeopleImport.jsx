@@ -10,6 +10,42 @@ export default function PeopleImport() {
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   const [saving, setSaving] = useState(false);
+  // Import-Vorschau (Runde 4, Punkt 23): Preview wird vor dem echten Import angezeigt
+  const [preview, setPreview] = useState(null);
+
+  const uploadFile = async (dryRun) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await api.post("/persons/import", fd, {
+      params: dryRun ? { dry_run: true } : undefined,
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return resp.data;
+  };
+
+  // Vorschau: prüft die Datei, ohne etwas zu speichern (Punkt 23)
+  const handlePreview = async () => {
+    setError("");
+    setResult("");
+    if (!file) {
+      setError(i18n["people.import.fileRequired"]);
+      return;
+    }
+    setSaving(true);
+    try {
+      const data = await uploadFile(true);
+      setPreview(data);
+    } catch (err) {
+      setPreview(null);
+      if (err.response?.status === 403) {
+        setError(i18n["error.notAdmin"]);
+      } else {
+        setError(err.response?.data?.detail || i18n["people.import.error"]);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleImport = async (e) => {
     e.preventDefault();
@@ -22,12 +58,9 @@ export default function PeopleImport() {
     }
     setSaving(true);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const resp = await api.post("/persons/import", fd, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
-      setResult(resp.data?.detail || i18n["people.import.success"]);
+      const data = await uploadFile(false);
+      setPreview(null);
+      setResult(data?.detail || i18n["people.import.success"]);
     } catch (err) {
       if (err.response?.status === 403) {
         setError(i18n["error.notAdmin"]);
@@ -49,15 +82,63 @@ export default function PeopleImport() {
             ref={inputRef}
             id="import-file"
             type="file"
-            accept=".csv,.xml,.json,text/csv,application/xml,application/json"
-            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            accept=".csv,.xml,.json,.xlsx,text/csv,application/xml,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            onChange={(e) => {
+              setFile(e.target.files?.[0] || null);
+              setPreview(null);
+            }}
             className="w-full text-white bg-moon-900 border border-moon-600 rounded px-2 py-1"
           />
         </label>
         <p className="text-xs text-moon-200">{i18n["people.import.hint"]}</p>
-        {result && <p className="text-green-400">{result}</p>}
+        {result && <p id="import-result" className="text-green-400">{result}</p>}
         {error && <p className="text-red-400">{error}</p>}
+        {preview && (
+          <div id="import-preview" className="border border-moon-600 rounded p-3 space-y-2 text-sm">
+            <p className="font-bold">
+              {i18n["people.import.previewSummary"]
+                .replace("{total}", preview.total)
+                .replace("{valid}", preview.valid)
+                .replace("{invalid}", preview.invalid.length)}
+            </p>
+            <p className="text-xs text-moon-200">{i18n["people.import.previewHint"]}</p>
+            {preview.invalid.length > 0 && (
+              <div>
+                <p className="text-red-300">{i18n["people.import.previewInvalidRows"]}</p>
+                <ul className="list-disc list-inside text-red-300">
+                  {preview.invalid.slice(0, 20).map((row) => (
+                    <li key={row.zeile}>
+                      {i18n["people.import.previewRow"]} {row.zeile}: {row.fehler}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {preview.preview.length > 0 && (
+              <div>
+                <p className="text-green-300">{i18n["people.import.previewValidRows"]}</p>
+                <ul className="list-disc list-inside text-moon-200">
+                  {preview.preview.slice(0, 20).map((row) => (
+                    <li key={row.zeile}>
+                      {row.nachname}
+                      {row.vorname ? `, ${row.vorname}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex gap-2">
+          <button
+            id="import-preview-button"
+            type="button"
+            onClick={handlePreview}
+            disabled={saving}
+            className="bg-moon-700 hover:bg-moon-600 disabled:opacity-50 text-white py-1 px-3 rounded"
+          >
+            {i18n["people.import.preview"]}
+          </button>
           <button
             id="import-button"
             type="submit"
