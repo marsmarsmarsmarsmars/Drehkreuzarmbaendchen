@@ -311,10 +311,14 @@ def _audit(
     entity_id: int | None = None,
     detail: dict | None = None,
     request: Request | None = None,
-) -> None:
-    """Audit-Eintrag schreiben (Punkt 44). Darf die Hauptoperation nie brechen."""
+) -> models.AuditLog | None:
+    """Audit-Eintrag schreiben (Punkt 44). Darf die Hauptoperation nie brechen.
+
+    Runde 6 (Punkt 36): gibt den geschriebenen Eintrag zurück (oder ``None``
+    bei Fehler), damit Aufrufer die Eintrags-ID für „Rückgängig" liefern können.
+    """
     try:
-        crud.add_audit_log(
+        return crud.add_audit_log(
             db,
             action=action,
             user_id=current_user.id if current_user is not None else None,
@@ -328,6 +332,7 @@ def _audit(
             db.rollback()
         except Exception:
             pass
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -859,7 +864,9 @@ def issue_band(band_id: int, payload: IssueCreate, request: Request, db: Session
         person_name = person.full_name
     band = crud.get_band(db, band_id)
     issue = crud.issue_band(db, band_id, current_user.id, person=person, person_name=person_name)
-    _audit(db, "band.issue", current_user, entity="band", entity_id=band_id, detail={"person_name": person_name}, request=request)
+    entry = _audit(db, "band.issue", current_user, entity="band", entity_id=band_id, detail={"person_name": person_name}, request=request)
+    if entry is not None:
+        issue.audit_id = entry.id
     # Runde 3 (Punkte 1/2/21): Ereignis-Hook (E-Mail/Webhook laufen asynchron)
     notify.enqueue_event("issue", _notify_context(db, current_user, person=person, band_number=band.number))
     return issue
@@ -871,7 +878,9 @@ def return_band(band_id: int, request: Request, db: Session = Depends(get_db), c
     band = crud.get_band(db, band_id)
     person = band.person
     ret = crud.return_band(db, band_id, current_user.id)
-    _audit(db, "band.return", current_user, entity="band", entity_id=band_id, request=request)
+    entry = _audit(db, "band.return", current_user, entity="band", entity_id=band_id, request=request)
+    if entry is not None:
+        ret.audit_id = entry.id
     notify.enqueue_event("return", _notify_context(db, current_user, person=person, band_number=band.number))
     return ret
 
@@ -899,7 +908,9 @@ def loss_band_endpoint(band_id: int, request: Request, db: Session = Depends(get
     band = crud.get_band(db, band_id)
     person = band.person
     ret = crud.lose_band(db, band_id, current_user.id)
-    _audit(db, "band.loss", current_user, entity="band", entity_id=band_id, request=request)
+    entry = _audit(db, "band.loss", current_user, entity="band", entity_id=band_id, request=request)
+    if entry is not None:
+        ret.audit_id = entry.id
     # Punkt 7: Verlust erzeugt zusätzlich eine In-App-Benachrichtigung
     # (erledigt der Notify-Worker für Ereignis „loss“).
     notify.enqueue_event("loss", _notify_context(db, current_user, person=person, band_number=band.number))
@@ -926,6 +937,141 @@ def swap_band_endpoint(band_id: int, payload: SwapCreate, request: Request, db: 
 def band_history_endpoint(band_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     _require_own_band(db, current_user, crud.get_band(db, band_id))
     return crud.get_band_history(db, band_id)
+
+
+# ---------------------------------------------------------------------------
+# Runde 6: globale Suche, Rückgängig, „Falsches Bändchen" (Punkte 34, 36, 37)
+# ---------------------------------------------------------------------------
+
+# Undo-Fenster (Punkt 36): nur Aktionen der letzten 5 Minuten, nur die eigene.
+UNDO_WINDOW = timedelta(minutes=5)
+UNDOABLE_ACTIONS = {"band.issue", "band.return", "band.loss"}
+
+
+@app.get("/api/search", response_model=models.SearchResults)
+def search_endpoint(
+    q: str = Query(..., min_length=1, max_length=100),
+    limit: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Globale Suche über Personen, Bändchen und Ereignisse (Punkt 34).
+
+    Selfservice ist ausgeschlossen (dürfte keine fremden Daten durchsuchen);
+    Admin, Mitarbeiter und Nur-Lesen dürfen suchen.
+    """
+    if current_user.role == "selfservice":
+        raise HTTPException(
+            status_code=403,
+            detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt",
+        )
+    return crud.search_all(db, q.strip(), limit)
+
+
+@app.post("/api/undo")
+def undo_endpoint(
+    payload: models.UndoRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Eine eigene Aktion der letzten 5 Minuten rückgängig machen (Punkt 36).
+
+    Rückgabe einer Ausgabe → Band wird zurückgenommen (bestehende
+    Return-Logik); Rücknahme einer Ausgabe → erneute Ausgabe mit
+    Verweis; Verlustmeldung → Wieder-Auffinden (Restore).  Das Undo
+    selbst wird als Audit-Eintrag ``action=undo`` protokolliert.
+    """
+    _require_write_access(current_user)
+    entry = crud.get_audit_entry(db, payload.action_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Aktion nicht gefunden")
+    if entry.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Nur die eigene Aktion kann rückgängig gemacht werden",
+        )
+    if entry.action not in UNDOABLE_ACTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Diese Aktion kann nicht rückgängig gemacht werden",
+        )
+    age = datetime.utcnow() - entry.ts
+    if age > UNDO_WINDOW:
+        raise HTTPException(
+            status_code=409,
+            detail="Die 5-Minuten-Frist für „Rückgängig“ ist abgelaufen",
+        )
+    if crud.is_action_undone(db, entry.id):
+        raise HTTPException(
+            status_code=409,
+            detail="Die Aktion wurde bereits rückgängig gemacht",
+        )
+    band_id = entry.entity_id
+    if band_id is None:
+        raise HTTPException(status_code=400, detail="Aktion enthält kein Bändchen")
+
+    if entry.action == "band.issue":
+        # Ausgabe rückgängig = Rücknahme (ohne neuen Issue-Eintrag).
+        crud.return_band(db, band_id, current_user.id)
+    elif entry.action == "band.return":
+        # Rücknahme rückgängig = erneute Ausgabe mit Verweis.
+        detail = {}
+        if entry.detail:
+            try:
+                detail = json.loads(entry.detail)
+            except (ValueError, TypeError):
+                detail = {}
+        person_name = detail.get("person_name")
+        person = None
+        if person_name:
+            person = crud._resolve_person_by_name(db, person_name)
+        crud.issue_band(db, band_id, current_user.id, person=person, person_name=None if person else person_name)
+    else:  # band.loss
+        # Verlust Rückgängig = wieder auffinden.
+        crud.restore_band(db, band_id, current_user.id)
+
+    _audit(
+        db,
+        "undo",
+        current_user,
+        entity="audit_log",
+        entity_id=entry.id,
+        detail={"undo_of": entry.action, "band_id": band_id},
+        request=request,
+    )
+    return {"undone": entry.action, "band_id": band_id}
+
+
+@app.post("/api/bands/{band_id}/wrong-band")
+def wrong_band_endpoint(
+    band_id: int,
+    payload: models.WrongBandCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """„Falsches Bändchen“-Korrektur (Punkt 37).
+
+    Das falsch ausgegebene Band wird zurückgenommen und das korrekt
+    gemeinte (verfügbare) Band an dieselbe Person ausgegeben.  Die
+    Begründung ist Pflicht und landet im Audit-Log.
+    """
+    _require_write_access(current_user)
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Begründung ist erforderlich")
+    result = crud.wrong_band_correction(db, band_id, payload.correct_band_id, current_user.id)
+    _audit(
+        db,
+        "band.wrong_band",
+        current_user,
+        entity="band",
+        entity_id=band_id,
+        detail={"reason": reason, "correct_band_id": payload.correct_band_id},
+        request=request,
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1623,7 +1769,9 @@ def issue_band_to_person_endpoint(person_id: int, payload: PersonIssueCreate, re
             detail=f"Band {band.number} ist nicht verfügbar (Status: {band.status})",
         )
     issue = crud.issue_band(db, band.id, current_user.id, person=person)
-    _audit(db, "band.issue", current_user, entity="band", entity_id=band.id, detail={"person_name": person.full_name}, request=request)
+    entry = _audit(db, "band.issue", current_user, entity="band", entity_id=band.id, detail={"person_name": person.full_name}, request=request)
+    if entry is not None:
+        issue.audit_id = entry.id
     # Runde 3 (Punkte 1/2/21): Ereignis-Hook (E-Mail/Webhooks laufen asynchron)
     notify.enqueue_event("issue", _notify_context(db, current_user, person=person, band_number=band.number))
     return issue

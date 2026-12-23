@@ -31,8 +31,8 @@ export default function IssueDialog({ band, onClose, onSaved }) {
     if (!name && !pid) return;
     setSaving(true);
     try {
-      await issueBand(band.id, name || undefined, pid);
-      onSaved();
+      const res = await issueBand(band.id, name || undefined, pid);
+      onSaved(res);
     } catch (err) {
       setError(err.response?.data?.detail || i18n["error.generic"]);
     } finally {

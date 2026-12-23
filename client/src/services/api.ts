@@ -91,14 +91,18 @@ export const issueBand = async (
   personName?: string,
   personId?: number,
 ) => {
-  await api.post(`/bands/${bandId}/issue`, {
+  const res = await api.post(`/bands/${bandId}/issue`, {
     person_name: personName || undefined,
     person_id: personId ?? undefined,
   });
+  // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
+  return res.data;
 };
 
 export const returnBand = async (bandId: number) => {
-  await api.post(`/bands/${bandId}/return`);
+  const res = await api.post(`/bands/${bandId}/return`);
+  // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
+  return res.data;
 };
 
 export const reserveBand = async (bandId: number, personId: number) => {
@@ -110,7 +114,9 @@ export const cancelReserveBand = async (bandId: number) => {
 };
 
 export const reportBandLoss = async (bandId: number) => {
-  await api.post(`/bands/${bandId}/loss`);
+  const res = await api.post(`/bands/${bandId}/loss`);
+  // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
+  return res.data;
 };
 
 export const restoreBand = async (bandId: number) => {
@@ -121,6 +127,34 @@ export const restoreBand = async (bandId: number) => {
 export const swapBands = async (bandId: number, targetBandId: number) => {
   const res = await api.post(`/bands/${bandId}/swap`, {
     target_band_id: targetBandId,
+  });
+  return res.data;
+};
+
+// ---- Runde 6: Suche, Rückgängig, „Falsches Bändchen" (Punkte 34, 36, 37) ----
+
+/** Globale Suche (Punkt 34): personen-, bändchen- und ereignisgruppen. */
+export const searchAll = async (q: string, limit = 10) => {
+  const res = await api.get("/search", { params: { q, limit } });
+  return res.data;
+};
+
+/** Eine eigene Aktion der letzten 5 Minuten rückgängig machen (Punkt 36). */
+export const undoAction = async (actionId: number) => {
+  const res = await api.post("/undo", { action_id: actionId });
+  return res.data;
+};
+
+/** „Falsches Bändchen"-Korrektur (Punkt 37): falsches Band zurücknehmen,
+ *  korrektes Band an dieselbe Person ausgeben. Begründung ist Pflicht. */
+export const wrongBandCorrection = async (
+  bandId: number,
+  correctBandId: number,
+  reason: string,
+) => {
+  const res = await api.post(`/bands/${bandId}/wrong-band`, {
+    correct_band_id: correctBandId,
+    reason,
   });
   return res.data;
 };

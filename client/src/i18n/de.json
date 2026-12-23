@@ -341,6 +341,69 @@
         "Neue Konten per OAuth erhalten die Rolle „Selbstbedienung“, wenn der Account-Name bereits als Person hinterlegt ist, sonst „Mitarbeiter“. Admin-Rechte nur über die Liste „Admin-Identen“ (E-Mail oder Account-Name).",
         "Bestands-Benutzer lassen sich nachträglich auf OAuth umstellen: einfach einmal mit dem Anbieter anmelden – das Konto wird über den Account-Namen (Benutzername) verknüpft; Passwort-Login bleibt danach weiterhin möglich."
       ]
+    },
+    {
+      "title": "E-Mail-Benachrichtigungen",
+      "intro": "Die App kann Ereignisse per E-Mail melden (SMTP).",
+      "points": [
+        "Aktivierung und SMTP-Zugang (Host, Port, TLS, Benutzer, Passwort, Absender) unter Einstellungen → „E-Mail“ pflegen.",
+        "Empfängerliste (Admin-Adressen, kommagetrennt) angeben; E-Mail-Ereignisse (Ausgabe, Rückgabe, Verlust, Person angelegt, Erinnerung) unter Einstellungen → „Ereignisse“ abwählbar.",
+        "Passwort-Felder werden als „***“ maskiert zurückgegeben; leer lassen lässt den bestehenden Wert unverändert."
+      ],
+      "help": "Tipp: Testen Sie die Verbindung mit „Testmail senden“, bevor Sie Empfänger aktivieren. SMTP-Passwort wird masked zurückgegeben („***“) – leer lassen behält den alten Wert."
+    },
+    {
+      "title": "Nextcloud-Adressbuch",
+      "intro": "Personen können nach Nextcloud (Contacts) synchronisiert werden.",
+      "points": [
+        "Nextcloud-URL und API-Token unter Einstellungen → „Nextcloud“ hinterlegen und aktivieren.",
+        "Der Ziel-Ordner (z. B. /contacts/drehkreuz) wird pro Person mit Name, E-Mail und UID befüllt."
+      ],
+      "help": "Tipp: Ein API-Token (app-specific) statt des Kontopassworts verwenden; Nextcloud → Einstellungen → Sicherheit → Geräte & Zugriffe."
+    },
+    {
+      "title": "Webhooks",
+      "intro": "Ausgehende Webhooks melden Ereignisse an externe Systeme (z. B. Drehkreuz-Steuerung).",
+      "points": [
+        "Webhooks unter Einstellungen → „Webhooks“ anlegen: URL, aktive Ereignisse,Secret falls erforderlich.",
+        "Jeder aktivierte System-Test sendet eine Beispiel-Nachricht zur Prüfung der Ziel-Erreichbarkeit."
+      ],
+      "help": "Tipp: Webhooks feuern ohne Antwortüberwachung – Errors landen im Audit-Log. Secret nur setzen, wenn die Zielseite es prüft (HMAC)."
+    },
+    {
+      "title": "Backups",
+      "intro": "Sichere Datenbank und Exporte vor jedem Update.",
+      "points": [
+        "Zeitgesteuerte Sicherungen (Aufbewahrungsdauer) unter Einstellungen → „Backup“ konfigurieren.",
+        "Manuell: „Backup jetzt starten“ sichert die SQLite-Datenbank per VACUUM INTO; das Update-Skript service/armbaendchen-update.sh legt zusätzlich vor jedem Update ein Backup an und rollt im Fehlerfall zurück."
+      ],
+      "help": "Tipp: Backups liegen in data/backups/; das Update-Skript legt vor jedem Update zusätzlich ein Rollback-Backup an."
+    },
+    {
+      "title": "TV-Modus (Live-Ansicht)",
+      "intro": "Die Live-Ansicht (/live) zeigtereignisse als Diaprojektion für einen Monitor am Tresen.",
+      "points": [
+        "Auto-Wechsel der Ereignisse, große Darstellung, für Wall-Mounted-Displays geeignet."
+      ],
+      "help": "Tipp: /live im Browser-Vollbild (F11) auf einen Monitor hängen; Ereignisse scrollen automatisch."
+    },
+    {
+      "title": "Dunkeltmodus",
+      "intro": "Die App folgt standardmäßig der Systemfarbeinstellung.",
+      "points": [
+        "Theme-Umschalter im Header (Auto → Hell → Dunkel); die Wahl wird lokal gespeichert.",
+        "„Auto“ reagiert live auf die Systemeinstellung (prefers-color-scheme)."
+      ],
+      "help": "Tipp: „Auto“ folgt der Systemeinstellung; die Wahl gilt geräte-lokal (localStorage)."
+    },
+    {
+      "title": "Tastaturkürzel",
+      "intro": "Schneller Tresen-Workflow ohne Maus.",
+      "points": [
+        "N = neue Ausgabe, R = Rückgabe, V = Verlust, / = Suche, Esc = Dialog schließen, ? = Übersicht.",
+        "Kürzel wirken nicht, während ein Textfeld fokusiert ist."
+      ],
+      "help": "Tipp: Kürzel funktionieren nur außerhalb von Textfeldern; Esc schließt immer jeden Dialog."
     }
   ],
   "users.title": "Benutzerverwaltung",
@@ -560,5 +623,85 @@
   "settings.groups.oidc.preset.google": "Google",
   "settings.groups.oidc.preset.microsoft": "Microsoft",
   "settings.groups.security.totpAdminRequired": "Zwei-Faktor-Authentisierung (TOTP) für Admins verpflichtend",
-  "settings.groups.security.hint": "Wenn aktiviert, müssen sich Admins beim ersten Login eine Authenticator-App (TOTP) einrichten. Zurücksetzen kann ein Admin jederzeit in der Benutzerverwaltung (2FA deaktivieren)."
+  "settings.groups.security.hint": "Wenn aktiviert, müssen sich Admins beim ersten Login eine Authenticator-App (TOTP) einrichten. Zurücksetzen kann ein Admin jederzeit in der Benutzerverwaltung (2FA deaktivieren).",
+  "search.placeholder": "Suche Personen, Bändchen, Ereignisse…",
+  "search.persons": "Personen",
+  "search.bands": "Bändchen",
+  "search.events": "Ereignisse",
+  "search.empty": "Keine Treffer",
+  "undo.done": "Aktion ausgeführt",
+  "undo.action": "Rückgängig",
+  "undo.dismiss": "Hinweis verwerfen",
+  "undo.error": "Rückgängig machen fehlgeschlagen",
+  "wrongband.button": "Falsches Bändchen?",
+  "wrongband.title": "Falsches Bändchen",
+  "wrongband.hint": "Das falsch ausgegebene Bändchen wird zurückgenommen und das korrekt gemeinte (verfügbare) Bändchen an dieselbe Person ausgegeben. Eine Begründung ist Pflicht und landet im Audit-Log.",
+  "wrongband.target": "Korrektes Bändchen",
+  "wrongband.reason": "Begründung (Pflicht)",
+  "wrongband.reasonPlaceholder": "z. B. Falsche Nummer am Tresen ausgegeben",
+  "wrongband.submit": "Korrigieren",
+  "wrongband.missing": "Bitte Bändchen wählen und Begründung angeben.",
+  "wrongband.done": "Bändchen korrigiert",
+  "theme.auto": "Theme: Auto (System)",
+  "theme.light": "Theme: Hell",
+  "theme.dark": "Theme: Dunkel",
+  "hotkeys.title": "Tastaturkürzel",
+  "hotkeys.hint": "Kürzel wirken nur, wenn der Fokus nicht in einem Textfeld sitzt.",
+  "hotkeys.close": "Schließen",
+  "hotkeys.issue": "Neue Ausgabe (erstes verfügbares Bändchen)",
+  "hotkeys.return": "Rückgabe (erstes ausgegebenes Bändchen)",
+  "hotkeys.loss": "Verlust melden (erstes ausgegebenes Bändchen)",
+  "hotkeys.search": "Suche fokussieren",
+  "hotkeys.esc": "Dialog schließen",
+  "hotkeys.help": "Diese Übersicht öffnen",
+  "empty.ranges": "Noch keine Nummernkreise. Lege einen Nummernkreis an, um Bändchen-Nummern zu erzeugen.",
+  "empty.ranges.cta": "Nummernkreis anlegen",
+  "empty.bands": "Noch keine Bändchen. Lege zuerst einen Nummernkreis an.",
+  "empty.bands.cta": "Zu den Nummernkreisen",
+  "empty.persons": "Noch keine Personen. Lege Personen an oder importiere sie (CSV, XML, JSON, XLSX).",
+  "empty.persons.cta": "Person anlegen",
+  "empty.groups.cta": "Gruppe anlegen",
+  "empty.notifications.cta": "Einstellungen öffnen",
+  "guide.section.email.title": "E-Mail-Benachrichtigungen",
+  "guide.section.email.intro": "Die App kann Ereignisse per E-Mail melden (SMTP).",
+  "guide.section.email.points": [
+    "Aktivierung und SMTP-Zugang (Host, Port, TLS, Benutzer, Passwort, Absender) unter Einstellungen → „E-Mail“ pflegen.",
+    "Empfängerliste (Admin-Adressen, kommagetrennt) angeben; E-Mail-Ereignisse (Ausgabe, Rückgabe, Verlust, Person angelegt, Erinnerung) unter Einstellungen → „Ereignisse“ abwählbar.",
+    "Passwort-Felder werden als „***“ maskiert zurückgegeben; leer lassen lässt den bestehenden Wert unverändert."
+  ],
+  "guide.section.nextcloud.title": "Nextcloud-Adressbuch",
+  "guide.section.nextcloud.intro": "Personen können nach Nextcloud (Contacts) synchronisiert werden.",
+  "guide.section.nextcloud.points": [
+    "Nextcloud-URL und API-Token unter Einstellungen → „Nextcloud“ hinterlegen und aktivieren.",
+    "Der Ziel-Ordner (z. B. /contacts/drehkreuz) wird pro Person mit Name, E-Mail und UID befüllt."
+  ],
+  "guide.section.webhooks.title": "Webhooks",
+  "guide.section.webhooks.intro": "Ausgehende Webhooks melden Ereignisse an externe Systeme (z. B. Drehkreuz-Steuerung).",
+  "guide.section.webhooks.points": [
+    "Webhooks unter Einstellungen → „Webhooks“ anlegen: URL, aktive Ereignisse,Secret falls erforderlich.",
+    "Jeder aktivierte System-Test sendet eine Beispiel-Nachricht zur Prüfung der Ziel-Erreichbarkeit."
+  ],
+  "guide.section.backup.title": "Backups",
+  "guide.section.backup.intro": "Sichere Datenbank und Exporte vor jedem Update.",
+  "guide.section.backup.points": [
+    "Zeitgesteuerte Sicherungen (Aufbewahrungsdauer) unter Einstellungen → „Backup“ konfigurieren.",
+    "Manuell: „Backup jetzt starten“ sichert die SQLite-Datenbank per VACUUM INTO; das Update-Skript service/armbaendchen-update.sh legt zusätzlich vor jedem Update ein Backup an und rollt im Fehlerfall zurück."
+  ],
+  "guide.section.tv.title": "TV-Modus (Live-Ansicht)",
+  "guide.section.tv.intro": "Die Live-Ansicht (/live) zeigtereignisse als Diaprojektion für einen Monitor am Tresen.",
+  "guide.section.tv.points": [
+    "Auto-Wechsel der Ereignisse, große Darstellung, für Wall-Mounted-Displays geeignet."
+  ],
+  "guide.section.theme.title": "Dunkeltmodus",
+  "guide.section.theme.intro": "Die App folgt standardmäßig der Systemfarbeinstellung.",
+  "guide.section.theme.points": [
+    "Theme-Umschalter im Header (Auto → Hell → Dunkel); die Wahl wird lokal gespeichert.",
+    "„Auto“ reagiert live auf die Systemeinstellung (prefers-color-scheme)."
+  ],
+  "guide.section.hotkeys.title": "Tastaturkürzel",
+  "guide.section.hotkeys.intro": "Schneller Tresen-Workflow ohne Maus.",
+  "guide.section.hotkeys.points": [
+    "N = neue Ausgabe, R = Rückgabe, V = Verlust, / = Suche, Esc = Dialog schließen, ? = Übersicht.",
+    "Kürzel wirken nicht, während ein Textfeld fokusiert ist."
+  ]
 }

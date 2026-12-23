@@ -18,6 +18,7 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 * Historie je Band und je Person
 * Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung, zusätzlich manueller Export
 * Deutsches UI (lokalisiert für `de‑DE`) mit echter Bedienungsanleitung im System (Menüpunkt „Anleitung“)
+* Globale Suche über Personen, Bändchen und Ereignisse (Tastaturkürzel `/`), Undo der eigenen letzten Aktion (5‑Min‑Fenster), Korrektur bei „falschem Bändchen“, Dunkeltmodus, Tastaturkürzel und Empty‑States für leere Listen
 * PWA für Android (als App installierbar, offline‑fähiger App‑Shell‑Cache), responsive Design – kann später mit Electron als Desktop‑App verpackt werden
 * Der Server kann später auf einem Raspberry Pi laufen, jetzt lokal auf jedem Rechner.
 
@@ -322,6 +323,15 @@ Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mi
 * **Trainingsgruppen-Statistik** (`GET /api/stats/groups?days=N`) – Ausgaben je Gruppe im Zeitraum.
 * **Statistik-Export** – `GET /api/stats/export.csv` (CSV) und `GET /api/reports/stats.pdf` (PDF-Bericht); Buttons auf der Statistik-Seite.
 * **Live-Ansicht** (`/live`, `GET /api/live`) – bildschirmfüllende TV/Wand-Ansicht mit großen Kacheln und Ereignis-Ticker, Auto-Refresh alle 30 s. Bewusst ohne Anmeldung/PIN abrufbar; enthält nur Zählwerte, keine E-Mail-Adressen oder Personendetails.
+
+### UX‑Verbesserungen (Suche, Undo, Dark‑Mode, Tastatur)
+* **Globale Suche** (`GET /api/search?q=&limit=`) – durchsucht Personen (Nachname, Vorname, E‑Mail), Bändchen (Nummer, Kreis‑Name) und das Ereignis‑Journal; Treffer sind nach Personen/Bändchen/Ereignisse gruppiert (admin+staff, Selbstbedienung → 403). Im UI oben rechts; `/` fokussiert das Feld, Pfeiltasten navigieren, Enter öffnet (Person → Bearbeiten, Bändchen → Übersicht).
+* **Undo** (`POST /api/undo` mit `{action_id}`) – macht die eigene letzte Ausgabe/Rückgabe/Verlustmeldung innerhalb von 5 Minuten rückgängig; die Audit‑ID kommt in der Antwort von `POST /api/bands/{id}/issue|return|loss` (`audit_id`). In der Bändchen‑Übersicht erscheint danach 5 s eine Undo‑Schleife. Doppel‑Undo → 409.
+* **Falsches Bändchen** (`POST /api/bands/{id}/wrong-band` mit `{correct_band_id, reason}`) – nimmt ein falsch ausgegebenes Bändchen zurück und gibt das korrekt gemeinte (verfügbar) an dieselbe Person; Begründung ist Pflicht, Korrektur wandert ins Audit‑Log (`band.wrong_band`). Dialog über den Button „Falsches Bändchen?“ in der Bändchen‑Übersicht.
+* **Dunkeltmodus** – Schaltfläche oben rechts durchaltet Auto → Hell → Dunkel (wählt `html.dark`); Präferenz liegt in `localStorage` (`theme`).
+* **Tastaturkürzel** – `?` öffnet die Kürzel‑Übersicht, `/` fokussiert die Suche, `Esc` schließt Dialoge/Overlays, `N` (neues Bändchen ausgeben), `R` (zurücknehmen), `V` (Verlust melden) – nur wenn kein Textfeld fokussiert ist.
+* **Empty‑States** – leere Listen (Bändchen, Personen, Gruppen, Benachrichtigungen, Audit‑Log, Nummernkreise) zeigen eine iconische Hinweiskarte mit passendem Aktions‑Button statt einer nackten Tabelle.
+* **Hilfe‑Tipps im Leitfaden** – jede Guide‑Sektion hat einen „Hilfe“-Hinweis mit Querverweis auf die passende Systemübersicht.
 
 ### Backups, Integrität & Nextcloud
 * **Tägliches SQLite‑Backup** – der Wartungs‑Worker sichert die Datenbank zu `backend/export/backups/data-JJJJMMTT-HHMMSS.sqlite3` (per `VACUUM INTO`, konsistent, ohne App‑Stop). Uhrzeit über Einstellung `backup.time` (Default 03:00), Aufbewahrung über `backup.retention_days` (Default 14 Tage; ältere Dateien werden gelöscht). Manuell: `POST /api/backup/run` (Admin).

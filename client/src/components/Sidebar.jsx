@@ -75,7 +75,7 @@ export default function Sidebar() {
       {/* Sidebar */}
       <nav
         id="sidebar"
-        className={`fixed inset-y-0 left-0 bg-moon-800 text-white w-64 transform ${open ? "translate-x-0" : "-translate-x-full"} md:translate-x-0 transition-transform duration-200 ease-in-out z-10`}
+        className={`fixed inset-y-0 left-0 bg-moon-800 dark:bg-slate-900 text-white w-64 transform ${open ? "translate-x-0" : "-translate-x-full"} md:translate-x-0 transition-transform duration-200 ease-in-out z-10`}
       >
         <div className="p-4 border-b border-moon-600">
           <h2 className="text-lg font-bold">{i18n["app.title"]}</h2>

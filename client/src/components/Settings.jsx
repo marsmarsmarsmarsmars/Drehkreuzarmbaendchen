@@ -12,6 +12,7 @@ import {
 import WebhookManager from "./WebhookManager.jsx";
 import TemplatesEditor from "./TemplatesEditor.jsx";
 import i18n from "../i18n/de.json";
+import EmptyState from "./EmptyState.jsx";
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -575,7 +576,7 @@ export default function Settings() {
           </form>
 
           {ranges.length === 0 ? (
-            <p>{i18n["settings.ranges.empty"]}</p>
+            <EmptyState icon="🔢" text={i18n["settings.ranges.empty"]} />
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full bg-moon-800 text-white">
