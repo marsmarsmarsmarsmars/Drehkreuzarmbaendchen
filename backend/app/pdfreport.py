@@ -150,6 +150,61 @@ def _count(db: Session, model, *conditions) -> int:
     return db.query(model).filter(*conditions).count()
 
 
+def build_stats_pdf(db, days: int = 30) -> bytes:
+    """Statistik-Bericht (Punkt 32): Kennzahlen, Tagesverlauf, Top-Personen,
+    Trainingsgruppen. Wiederverwendet die Berichtskomponente aus Punkt 18."""
+    from . import stats as stats_mod
+
+    summary = stats_mod.summary(db)
+    ser = stats_mod.series(db, "day", days)
+    top_persons = stats_mod.top(db, "persons", days)
+    groups = stats_mod.group_stats(db, days)
+
+    today = date.today()
+    monday = today - timedelta(days=today.weekday())
+    period = f"Letzte {days} Tage (ab {monday.strftime('%d.%m.%Y')})"
+    report = _Report("Statistik", period)
+    report.metrics([
+        ("Heute ausgegeben", summary["issued_today"]),
+        ("Monat ausgegeben", summary["issued_month"]),
+        ("Derzeit ausgeliehen", summary["currently_out"]),
+        ("Derzeit verfügbar", summary["available"]),
+        ("Derzeit Verlust", summary["lost"]),
+        ("Bänder gesamt", summary["total"]),
+    ])
+
+    # Tagesverlauf (aggregiert auf Wochen, damit die Tabelle passt)
+    report.pdf.set_font(report.family, "B", 12)
+    report.pdf.cell(0, 8, "Tagesverlauf", new_x="LMARGIN", new_y="NEXT")
+    report.table(
+        ["Datum", "Ausgaben", "Rückgaben"],
+        [[label, issued, returned] for label, issued, returned in
+         zip(ser["labels"], ser["issued"], ser["returned"])][-40:],
+        [60, 40, 40],
+    )
+    report.pdf.ln(4)
+
+    report.pdf.set_font(report.family, "B", 12)
+    report.pdf.cell(0, 8, f"Top-Personen ({days} Tage)", new_x="LMARGIN", new_y="NEXT")
+    report.table(
+        ["Person", "Nutzungen", "Tragezeit ges. (h)", "Mittel (h)"],
+        [[i["name"], i["nutzungen"],
+          i.get("tragzeit_gesamt_stunden", ""), i.get("tragzeit_mittel_stunden", "")]
+         for i in top_persons["items"]],
+        [80, 30, 40, 30],
+    )
+    report.pdf.ln(4)
+
+    report.pdf.set_font(report.family, "B", 12)
+    report.pdf.cell(0, 8, "Trainingsgruppen", new_x="LMARGIN", new_y="NEXT")
+    report.table(
+        ["Gruppe", "Mitglieder", f"Ausgaben ({days} Tage)"],
+        [[g["gruppe"], g["mitglieder"], g["ausgaben_zeitraum"]] for g in groups],
+        [80, 40, 50],
+    )
+    return report.output()
+
+
 def build_daily_report(db: Session, day: Optional[date] = None) -> bytes:
     """Tagesbericht (Punkt 18): Kennzahlen + Tabelle des Tages."""
     day = day or date.today()

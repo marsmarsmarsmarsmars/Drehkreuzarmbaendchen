@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import auth, backup, crud, i18n, models, nextcloud, notify, oidc, pdfreport, scheduler, totp, xlsxio
+from . import auth, backup, crud, i18n, models, nextcloud, notify, oidc, pdfreport, scheduler, stats, totp, xlsxio
 from .models import (
     AuditLogPage,
     AuditLogRead,
@@ -265,6 +265,16 @@ def _require_admin(current_user: models.User) -> None:
 def _require_write_access(current_user: models.User) -> None:
     """Schreib-Endpunkte (Punkt 10): admin und staff dürfen schreiben,
     readonly und selfservice sind auf Lese-Endpunkte beschränkt."""
+    if current_user.role not in ("admin", "staff"):
+        raise HTTPException(
+            status_code=403,
+            detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt",
+        )
+
+
+def _require_stats_access(current_user: models.User) -> None:
+    """Statistik-Endpunkte (Runde 5): admin und staff lesbar (Plan-
+    Entscheidung); readonly und selfservice sind ausgeschlossen."""
     if current_user.role not in ("admin", "staff"):
         raise HTTPException(
             status_code=403,
@@ -1052,6 +1062,105 @@ def report_daily(request: Request, db: Session = Depends(get_db)):
 def report_weekly(request: Request, db: Session = Depends(get_db)):
     """Wochenbericht als A4-PDF (Punkt 18, Admin)."""
     return _report_pdf(request, "weekly", db)
+
+
+@app.get("/api/reports/stats.pdf")
+def report_stats(request: Request, days: int = 30, db: Session = Depends(get_db)):
+    """Statistik-Bericht als A4-PDF (Punkt 32, Admin)."""
+    _user_for_report(request, db)  # Auth prüfen; Inhalt ist nicht sensibel
+    content = bytes(pdfreport.build_stats_pdf(db, days))
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "inline; filename=statistik.pdf"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Statistiken (Runde 5, Punkte 25, 26, 27, 29, 30, 32)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/stats/summary")
+def stats_summary(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Kennzahlen-Kacheln (Punkt 25)."""
+    _require_stats_access(current_user)
+    return stats.summary(db)
+
+
+@app.get("/api/stats/series")
+def stats_series(granularity: str = "day", days: int = 30, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Verlaufs-Diagramm: Ausgaben/Rückgaben je Tag/Woche/Monat (Punkt 26)."""
+    _require_stats_access(current_user)
+    return stats.series(db, granularity, days)
+
+
+@app.get("/api/stats/availability")
+def stats_availability(days: int = 7, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Verfügbarkeitskurve: Proben alle 6 h (Punkt 27)."""
+    _require_stats_access(current_user)
+    return stats.availability(db, days)
+
+
+@app.get("/api/stats/top")
+def stats_top(metric: str = "persons", days: int = 30, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Top-Listen: meistgenutzte Personen/Bändchen + Tragezeiten (Punkt 29)."""
+    _require_stats_access(current_user)
+    return stats.top(db, metric, days)
+
+
+@app.get("/api/stats/groups")
+def stats_groups(days: int = 30, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Statistik pro Trainingsgruppe (Punkt 30)."""
+    _require_stats_access(current_user)
+    return stats.group_stats(db, days)
+
+
+@app.get("/api/stats/export.csv")
+def stats_export_csv(days: int = 30, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Statistik-Export als CSV (Punkt 32)."""
+    _require_stats_access(current_user)
+    content = stats.export_csv(db, days)
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=statistik.csv"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Live-Anzeigemodus (Runde 5, Punkt 31) – bewusst öffentlich/PIN-frei
+# ---------------------------------------------------------------------------
+
+@app.get("/api/live")
+def live_endpoint(db: Session = Depends(get_db)):
+    """Nur unempfindliche Daten für den TV/Wand-Modus (Punkt 31): Zähl-
+    zahlen, letzte Ereignisse ohne E-Mail-Adressen/Personendetails."""
+    s = stats.summary(db)
+    recent = (
+        db.query(models.Issue)
+        .order_by(models.Issue.timestamp.desc())
+        .limit(10)
+        .all()
+    )
+    _ACTION_SHORT = {
+        "ISSUE": "ausgegeben",
+        "RETURN": "zurückgegeben",
+        "RESERVE": "reserviert",
+        "CANCEL_RESERVE": "Reservierung storniert",
+        "LOSS": "verloren",
+        "RESTORE": "wieder aufgefunden",
+        "SWAP_OUT": "getauscht",
+        "SWAP_IN": "getauscht",
+    }
+    events = []
+    for issue in recent:
+        band = db.query(models.Band).filter(models.Band.id == issue.band_id).first()
+        events.append({
+            "aktion": _ACTION_SHORT.get(issue.action, issue.action),
+            "band": band.number if band else None,
+            "zeit": issue.timestamp.strftime("%d.%m.%Y %H:%M") if issue.timestamp else "",
+        })
+    return {"summary": s, "events": events}
 
 
 @app.get("/api/first-setup")

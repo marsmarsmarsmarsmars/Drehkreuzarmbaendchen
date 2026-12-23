@@ -37,6 +37,14 @@ export default function Sidebar() {
                   ],
           },
           { label: i18n["menu.groups"], to: "/groups" },
+          // Statistik/Live-Ansicht ist admin/staff vorbehalten (Plan-Entscheidung
+          // Runde 5); readonly und selfservice sehen keine Menüeinträge.
+          ...(role === "admin" || role === "staff"
+            ? [
+                { label: i18n["menu.stats"], to: "/stats" },
+                { label: i18n["menu.live"], to: "/live" },
+              ]
+            : []),
           { label: i18n["menu.notifications"], to: "/notifications" },
           {
             label: i18n["menu.settings"],

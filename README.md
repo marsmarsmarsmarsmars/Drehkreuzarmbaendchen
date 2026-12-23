@@ -176,6 +176,8 @@ Viel Spaß beim Entwickeln!
   - **anlegen** – neue Personen hinzufügen.
   - **importieren** – Personen‑Stammdaten aus einer CSV-, XML‑ oder JSON‑Datei laden (Format am Inhalt erkannt, nur Admin).
 - **Trainingsgruppen** – Verwaltung von Trainingsgruppen.
+- **Statistik** – Kennzahlen, Diagramme und Top-Listen (admin/staff).
+- **Live-Ansicht** – öffentlicher TV/Wand-Modus ohne Anmeldung (admin/staff im Menü verlinkt).
 - **Einstellungen**
   - **Nummernkreise** – Nummernkreis‑Verwaltung.
   - **Benutzerverwaltung** – Benutzer und Rollen verwalten (nur Admin).
@@ -311,6 +313,15 @@ Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mi
 * **Export (JSON + CSV + XLSX)** – manuell per Export‑Buttons im Dashboard; zusätzlich erzeugt der Server automatisch 30 Minuten nach der letzten Änderung einen Export im Export‑Verzeichnis (`backend/export/`: `export.json`, `export.csv`, `export.xlsx`).
 * **XLSX‑Export** (`GET /api/export.xlsx` bzw. `/api/export?format=xlsx`) –Blätter *Personen*, *Bändchen*, *Ausgaben* (Verlaufsjournal), *Nummernkreise* und *Gruppen*.
 * **PDF‑Berichte** (Admin) – `GET /api/reports/daily.pdf` (Tagesbericht) und `GET /api/reports/weekly.pdf` (Wochenbericht, Kalenderwoche Mo–So); optional `?date=JJJJ-MM-TT` oder `?date=TT.MM.JJJJ`. Für `window.open`/neuen Tab wird auch `?token=<JWT>` als Query‑Auth akzeptiert. Buttons im Dashboard.
+
+### Statistik und Live-Ansicht
+* **Kennzahlen-Kacheln** (`GET /api/stats/summary`) – heute ausgegeben, Monat ausgegeben, derzeit ausgeliehen/verfügbar/verloren, Gesamt. Erscheinen kompakt im Dashboard und groß auf der Statistik-Seite.
+* **Verlaufs-Diagramm** (`GET /api/stats/series?granularity=day|week|month&days=N`) – Ausgaben und Rückgaben als Balkendiagramm (recharts), Granularität umschaltbar.
+* **Verfügbarkeitskurve** (`GET /api/stats/availability?days=N`) – Linienchart: Proben alle 6 Stunden, aus dem Issue-Journal rekonstruiert.
+* **Top-Listen** (`GET /api/stats/top?metric=persons|bands&days=N`) – meistgenutzte Personen (inkl. Tragezeiten min/Mittel/max) oder Bändchen.
+* **Trainingsgruppen-Statistik** (`GET /api/stats/groups?days=N`) – Ausgaben je Gruppe im Zeitraum.
+* **Statistik-Export** – `GET /api/stats/export.csv` (CSV) und `GET /api/reports/stats.pdf` (PDF-Bericht); Buttons auf der Statistik-Seite.
+* **Live-Ansicht** (`/live`, `GET /api/live`) – bildschirmfüllende TV/Wand-Ansicht mit großen Kacheln und Ereignis-Ticker, Auto-Refresh alle 30 s. Bewusst ohne Anmeldung/PIN abrufbar; enthält nur Zählwerte, keine E-Mail-Adressen oder Personendetails.
 
 ### Backups, Integrität & Nextcloud
 * **Tägliches SQLite‑Backup** – der Wartungs‑Worker sichert die Datenbank zu `backend/export/backups/data-JJJJMMTT-HHMMSS.sqlite3` (per `VACUUM INTO`, konsistent, ohne App‑Stop). Uhrzeit über Einstellung `backup.time` (Default 03:00), Aufbewahrung über `backup.retention_days` (Default 14 Tage; ältere Dateien werden gelöscht). Manuell: `POST /api/backup/run` (Admin).
