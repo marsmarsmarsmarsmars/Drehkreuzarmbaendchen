@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import auth, crud, i18n, models, notify, oidc, scheduler, totp
+from . import auth, backup, crud, i18n, models, nextcloud, notify, oidc, pdfreport, scheduler, totp, xlsxio
 from .models import (
     AuditLogPage,
     AuditLogRead,
@@ -941,6 +941,14 @@ def export_endpoint(request: Request, format: str = "json", db: Session = Depend
         raise HTTPException(status_code=403, detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt")
     data = crud.generate_export_data(db)
     _audit(db, "export", current_user, detail={"format": format}, request=request)
+    if format == "xlsx":
+        # Runde 4 (Punkt 17): XLSX-Download mit Blattstruktur
+        content = xlsxio.write_export_xlsx(db)
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": "attachment; filename=export.xlsx"},
+        )
     if format == "csv":
         lines = [";".join(EXPORT_CSV_HEADER)]
         for row in data:
@@ -962,6 +970,88 @@ def export_endpoint(request: Request, format: str = "json", db: Session = Depend
             headers={"Content-Disposition": "attachment; filename=export.csv"},
         )
     return JSONResponse(data)
+
+
+@app.get("/api/export.xlsx")
+def export_xlsx_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Runde 4 (Punkt 17): XLSX-Download (Blätter: Personen, Bändchen,
+    Ausgaben, Nummernkreise, Gruppen)."""
+    if current_user.role == "selfservice":
+        raise HTTPException(status_code=403, detail="Diese Aktion ist für den Nur-Lesen-Zugang nicht erlaubt")
+    _audit(db, "export", current_user, detail={"format": "xlsx"}, request=request)
+    content = xlsxio.write_export_xlsx(db)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=export.xlsx"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Druckberichte (Runde 4, Punkt 18)
+# ---------------------------------------------------------------------------
+
+def _user_for_report(request: Request, db: Session = Depends(get_db)) -> models.User:
+    """Auth für Bericht-Endpoints: Header *oder* ``?token=``-Query.
+
+    Der Query-Parameter erlaubt ``window.open``/neuer Browser-Tab aus der UI,
+    wo sich kein Authorization-Header setzen lässt.
+    """
+    token = request.query_params.get("token")
+    if not token:
+        header = request.headers.get("authorization") or ""
+        if header.startswith("Bearer "):
+            token = header[len("Bearer "):]
+    if not token:
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    try:
+        payload = jwt.decode(token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
+        username = payload.get("sub")
+        if username is None or payload.get("purpose") is not None:
+            raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["invalid_credentials"])
+    user = db.query(models.User).filter(models.User.username == username).first()
+    if user is None:
+        raise HTTPException(status_code=401, detail=i18n.MESSAGES["user_not_found"])
+    return user
+
+
+def _report_pdf(request: Request, kind: str, db: Session) -> Response:
+    current_user = _user_for_report(request, db)
+    _require_admin(current_user)
+    date_param = request.query_params.get("date")
+    day = _parse_german_date(date_param) if date_param else None
+    if date_param and day is None:
+        raise HTTPException(status_code=400, detail="Ungültiges Datum (erwartet JJJJ-MM-TT oder TT.MM.JJJJ)")
+    if kind == "daily":
+        content = bytes(pdfreport.build_daily_report(db, day))
+        filename = f"tagesbericht-{(day or date.today()).isoformat()}.pdf"
+    elif kind == "weekly":
+        content = bytes(pdfreport.build_weekly_report(db, day))
+        filename = f"wochenbericht-{(day or date.today()).isoformat()}.pdf"
+    else:
+        raise HTTPException(status_code=404, detail="Unbekannter Bericht")
+    _audit(db, f"report.{kind}", current_user, detail={"date": (day.isoformat() if day else None)}, request=request)
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename={filename}"},
+    )
+
+
+@app.get("/api/reports/daily.pdf")
+def report_daily(request: Request, db: Session = Depends(get_db)):
+    """Tagesbericht als A4-PDF (Punkt 18, Admin)."""
+    return _report_pdf(request, "daily", db)
+
+
+@app.get("/api/reports/weekly.pdf")
+def report_weekly(request: Request, db: Session = Depends(get_db)):
+    """Wochenbericht als A4-PDF (Punkt 18, Admin)."""
+    return _report_pdf(request, "weekly", db)
 
 
 @app.get("/api/first-setup")
@@ -1240,9 +1330,67 @@ def healthz_endpoint(db: Session = Depends(get_db)):
         "db": db_status,
         "scheduler": "running" if scheduler.RUNNING else "stopped",
         "last_export": last_export.isoformat() + "Z" if last_export is not None else None,
-        "last_backup": None,
+        "last_backup": backup.LAST_BACKUP.isoformat() + "Z" if backup.LAST_BACKUP is not None else None,
+        "last_nextcloud_upload": scheduler.LAST_NEXTCLOUD_UPLOAD.isoformat() + "Z" if scheduler.LAST_NEXTCLOUD_UPLOAD is not None else None,
         "version": app.version,
     }
+
+
+# ---------------------------------------------------------------------------
+# Backup, Integrität & Nextcloud (Runde 4, Punkte 24, 45, 15/16)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/backup/run")
+def run_backup_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Manueller SQLite-Backup-Lauf (Punkt 24, Admin) – u. a. für Tests."""
+    _require_admin(current_user)
+    try:
+        info = backup.run_backup(db)
+        _audit(db, "backup.run", current_user, detail={"path": info["path"], "size": info["size"]}, request=request)
+        return {"detail": "Backup erstellt", **info}
+    except Exception as e:
+        try:
+            crud.add_notification(db, "backup_error", f"Backup fehlgeschlagen: {e}")
+            crud.add_audit_log(db, action="backup.failed", user_id=current_user.id, detail={"error": str(e)})
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/integrity/check")
+def integrity_check_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Manuelle DB-Integritätsprüfung (Punkt 45, Admin)."""
+    _require_admin(current_user)
+    result = backup.run_integrity_check(db)
+    _audit(db, "integrity.check", current_user, detail={"ok": result.get("ok")}, request=request)
+    return result
+
+
+@app.post("/api/nextcloud/upload")
+def nextcloud_upload_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Manueller Nextcloud-Upload der Export-Dateien (Punkte 15/16, Admin)."""
+    _require_admin(current_user)
+    try:
+        files: dict = {}
+        for name in ("export.json", "export.csv", "export.xlsx"):
+            path = os.path.join(scheduler.EXPORT_DIR, name)
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    files[name] = f.read()
+        if not files:
+            raise nextcloud.NextcloudError("Keine Export-Dateien vorhanden – bitte erst Export auslösen")
+        uploaded = nextcloud.upload_files(db, files)
+        nextcloud.record_success(db, uploaded)
+        scheduler.LAST_NEXTCLOUD_UPLOAD = datetime.utcnow()
+        _audit(db, "nextcloud.upload", current_user, detail={"files": uploaded}, request=request)
+        return {"detail": f"{len(uploaded)} Datei(en) hochgeladen", "files": uploaded}
+    except nextcloud.NextcloudError as e:
+        try:
+            nextcloud.notify_failure(db, str(e))
+            crud.add_audit_log(db, action="nextcloud.upload_failed", user_id=current_user.id, detail={"error": str(e)})
+        except Exception:
+            pass
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 # ---------------------------------------------------------------------------
@@ -1259,6 +1407,8 @@ def start_background_tasks():
     # tägliche Rückgabe-Erinnerung (Punkt 3).
     notify.start_worker(SessionLocal)
     loop.create_task(scheduler.reminder_worker(SessionLocal))
+    # Runde 4: tägliches Backup (Punkt 24) + Integritätsprüfung (Punkt 45).
+    loop.create_task(scheduler.maintenance_worker(SessionLocal))
 
 
 # ---------------------------------------------------------------------------
@@ -1609,40 +1759,121 @@ def _parse_json_rows(content: str):
     return _matched_fields(fieldnames), rows, fieldnames
 
 
+def _import_preview(header_map: dict, rows: list) -> dict:
+    """Import-Vorschau (Punkt 23): prüft Zeilen, schreibt **nichts**.
+
+    Liefert ``{total, valid, invalid: [{zeile, feld, fehler}], preview}``.
+    Eine Zeile ist ungültig, wenn der Pflicht-Systemwert Nachname fehlt.
+    """
+    invalid: list = []
+    preview: list = []
+    valid = 0
+    for index, row in enumerate(rows, start=2):  # Zeile 1 = Kopfzeile
+        surname = ""
+        for col, field in header_map.items():
+            if field != "surname":
+                continue
+            value = (row.get(col) or "").strip()
+            if value in ("-", "–"):
+                value = ""
+            if value:
+                surname = value
+                break
+        if not surname:
+            invalid.append({"zeile": index, "feld": "Nachname", "fehler": "Pflichtfeld fehlt"})
+            if len(invalid) >= 200:
+                break
+            continue
+        valid += 1
+        if len(preview) < 20:
+            preview.append({
+                "zeile": index,
+                "nachname": surname,
+                "vorname": (row.get(_first_col(header_map, "given_name")) or "").strip(),
+                "geburtsdatum": (row.get(_first_col(header_map, "birthdate")) or "").strip(),
+                "geschlecht": (row.get(_first_col(header_map, "gender")) or "").strip(),
+                "email": (row.get(_first_col(header_map, "email")) or "").strip(),
+            })
+    return {"total": len(rows), "valid": valid, "invalid": invalid, "preview": preview}
+
+
+def _first_col(header_map: dict, field: str):
+    """Erste Quellspalte, die auf ein Person-Feld mappt (oder ``None``)."""
+    for col, target in header_map.items():
+        if target == field:
+            return col
+    return None
+
+
 @app.post("/api/persons/import")
-def import_persons(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+def import_persons(
+    request: Request,
+    file: UploadFile = File(...),
+    dry_run: bool = Query(False, description="Nur prüfen, nichts speichern (Punkt 23)"),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     # Punkt 10: Import darf auch staff (z. B. Mitgliederliste einspielen).
     _require_write_access(current_user)
     try:
         raw = file.file.read()
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Datei konnte nicht gelesen werden: {e}")
-    content = None
-    for encoding in ("utf-8-sig", "latin-1"):
+    if xlsxio.is_xlsx(raw):
+        # Runde 4 (Punkt 22): XLSX – erstes Blatt (oder „personenTable“)
         try:
-            content = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    if content is None:
-        raise HTTPException(status_code=400, detail="Datei konnte nicht gelesen werden")
-    if not content.strip():
-        raise HTTPException(status_code=400, detail="Datei ist leer")
+            fieldnames, rows = xlsxio.read_xlsx_rows(raw)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"XLSX konnte nicht gelesen werden: {e}")
+        header_map = _matched_fields(fieldnames)
+    else:
+        content = None
+        for encoding in ("utf-8-sig", "latin-1"):
+            try:
+                content = raw.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        if content is None:
+            raise HTTPException(status_code=400, detail="Datei konnte nicht gelesen werden")
+        if not content.strip():
+            raise HTTPException(status_code=400, detail="Datei ist leer")
+        try:
+            stripped = content.lstrip()
+            if stripped[:5].lower() == "<?xml" or "<tabledata" in content[:4000].lower():
+                header_map, rows, fieldnames = _parse_xml_rows(content)
+            elif stripped[:1] in ("{", "["):
+                header_map, rows, fieldnames = _parse_json_rows(content)
+            else:
+                header_map, rows, fieldnames = _parse_csv_rows(content)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    if not fieldnames:
+        raise HTTPException(status_code=400, detail="Datei ohne Kopfzeile bzw. Felder erkannt")
+    if "surname" not in header_map.values():
+        raise HTTPException(
+            status_code=400,
+            detail="Ungültiges Format: Spalte „Nachname“ (oder „Name“) fehlt",
+        )
+    if dry_run:
+        # Runde 4 (Punkt 23): Vorschau – prüft Zeilen, speichert nichts.
+        preview = _import_preview(header_map, rows)
+        _audit(
+            db,
+            "person.import_preview",
+            current_user,
+            detail={
+                "total": preview["total"],
+                "valid": preview["valid"],
+                "invalid": len(preview["invalid"]),
+                "file": file.filename,
+            },
+            request=request,
+        )
+        return preview
     try:
-        stripped = content.lstrip()
-        if stripped[:5].lower() == "<?xml" or "<tabledata" in content[:4000].lower():
-            header_map, rows, fieldnames = _parse_xml_rows(content)
-        elif stripped[:1] in ("{", "["):
-            header_map, rows, fieldnames = _parse_json_rows(content)
-        else:
-            header_map, rows, fieldnames = _parse_csv_rows(content)
-        if not fieldnames:
-            raise HTTPException(status_code=400, detail="Datei ohne Kopfzeile bzw. Felder erkannt")
-        if "surname" not in header_map.values():
-            raise HTTPException(
-                status_code=400,
-                detail="Ungültiges Format: Spalte „Nachname“ (oder „Name“) fehlt",
-            )
         lower_names = {(f or "").strip().lower() for f in fieldnames}
         legacy_name = "name" in lower_names and "nachname" not in lower_names
         created = 0

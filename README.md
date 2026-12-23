@@ -244,12 +244,16 @@ Personen‑Stammdaten (Menü: **Personen → anlegen**):
 * Nicht‑Admin‑Benutzer sehen Personen nur; Schreibzugriff (anlegen, bearbeiten, importieren) ist Admins vorbehalten.
 
 ### Personen‑Import (Personen → importieren)
-Der Import akzeptiert **CSV, XML und JSON**; das Format wird automatisch am Dateiinhalt erkannt (keine Dateinamen‑Endung nötig). Alle Formate werden über dieselbe Feldzuordnung importiert:
+Der Import akzeptiert **CSV, XML, JSON und XLSX**; das Format wird automatisch am Dateiinhalt erkannt (keine Dateinamen‑Endung nötig). Alle Formate werden über dieselbe Feldzuordnung importiert:
 
 * Zeilen mit bekannter **Personen‑ID‑VMS** aktualisieren die bestehende Person; übrige Zeilen werden neu angelegt.
 * Der Import meldet die Anzahl angelegter und aktualisierter Personen (nur Admin).
 * Der Wert `-` (auch `–`) wird in allen Formaten als *leer* gewertet; Datumsformate: `JJJJ-MM-TT` oder `TT.MM.JJJJ`.
 * Pflichtfeld: `Nachname` (oder `Name`). Fehlt es komplett, wird mit Fehler abgebrochen.
+* **Vorschau (Dry‑Run):** Der Button „Vorschau" prüft die Datei (`POST /api/persons/import?dry_run=1`), ohne etwas zu speichern, und zeigt Gesamt/gültig/ungültig-Zeilen sowie eine Beispielvorschau der ersten 20 gültigen Zeilen.
+
+#### XLSX
+Excel‑Dateien (`.xlsx`) werden am ZIP‑Container erkannt. Eingelese wird das erste Blatt (oder ein Blatt mit dem Namen `personenTable`); Zeile 1 enthält die Kopfzeilen, deren Spaltennamen wie bei CSV zugeordnet werden (`Nachname`, `Vorname`, `Geb.-Datum`, `E‑Mail`, `DLRG-Manager-ID` …). Der XLSX‑Export der Anwendung selbst lässt sich unverändert wieder importieren (Rundgang).
 
 #### CSV
 Datei mit Kopfzeile; Trennzeichen wird automatisch erkannt (`,` oder `;`); UTF‑8 (mit/ohne BOM) und Latin‑1 werden akzeptiert.
@@ -304,7 +308,15 @@ Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mi
 
 ### Historie und Export
 * **Historie** – je Band und je Person: alle Aktionen (Ausgabe, Rückgabe, Reservierung, Aufhebung, Verlust, Wieder auffinden, Tauschen) mit Zeitpunkt, Band, Person und Benutzer.
-* **Export (JSON + CSV)** – manuell per Export‑Buttons im Dashboard; zusätzlich erzeugt der Server automatisch 30 Minuten nach der letzten Änderung einen Export im Export‑Verzeichnis (`backend/export/`: `export.json`, `export.csv`).
+* **Export (JSON + CSV + XLSX)** – manuell per Export‑Buttons im Dashboard; zusätzlich erzeugt der Server automatisch 30 Minuten nach der letzten Änderung einen Export im Export‑Verzeichnis (`backend/export/`: `export.json`, `export.csv`, `export.xlsx`).
+* **XLSX‑Export** (`GET /api/export.xlsx` bzw. `/api/export?format=xlsx`) –Blätter *Personen*, *Bändchen*, *Ausgaben* (Verlaufsjournal), *Nummernkreise* und *Gruppen*.
+* **PDF‑Berichte** (Admin) – `GET /api/reports/daily.pdf` (Tagesbericht) und `GET /api/reports/weekly.pdf` (Wochenbericht, Kalenderwoche Mo–So); optional `?date=JJJJ-MM-TT` oder `?date=TT.MM.JJJJ`. Für `window.open`/neuen Tab wird auch `?token=<JWT>` als Query‑Auth akzeptiert. Buttons im Dashboard.
+
+### Backups, Integrität & Nextcloud
+* **Tägliches SQLite‑Backup** – der Wartungs‑Worker sichert die Datenbank zu `backend/export/backups/data-JJJJMMTT-HHMMSS.sqlite3` (per `VACUUM INTO`, konsistent, ohne App‑Stop). Uhrzeit über Einstellung `backup.time` (Default 03:00), Aufbewahrung über `backup.retention_days` (Default 14 Tage; ältere Dateien werden gelöscht). Manuell: `POST /api/backup/run` (Admin).
+* **Integritätsprüfung** – `POST /api/integrity/check` (Admin) führt `PRAGMA integrity_check` aus. Bei Befund: Alarm‑Benachrichtigung + Audit‑Log; ein *geprüft gutes* Backup wird als `data/data.db.restore-<Zeitstempel>` abgelegt (die laufende DB wird **nicht** automatisch überschrieben – Hinweis in der Benachrichtigung enthält die Wiederherstellungsschritte).
+* **Nextcloud/WebDAV‑Upload** – Einstellungen → Gruppe „Nextcloud": aktivieren, URL, Zielordner und API‑Token hinterlegen. Nach jedem automatischen Export werden `export.json`, `export.csv` und `export.xlsx` per WebDAV‑`PUT` hochgeladen (Zielordner wird bei Bedarf angelegt). Fehler erzeugen eine Benachrichtigung + Audit‑Log‑Eintrag; der letzte Upload ist im Dashboard‑Footer (Health) sichtbar. Manuell: `POST /api/nextcloud/upload` (Admin).
+* **Health‑Check** (`/healthz`) zeigt zusätzlich `last_backup` und `last_nextcloud_upload`.
 
 ---
 

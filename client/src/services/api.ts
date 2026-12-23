@@ -133,15 +133,24 @@ export const bandHistory = async (bandId: number) => {
 
 // ---- Export ----------------------------------------------------------------
 /**
- * Fetch the export. JSON returns the data directly; CSV is plain text and
- * must not be treated as JSON (responseType "blob" keeps it untouched).
+ * Fetch the export. JSON returns the data directly; CSV/XLSX are binary and
+ * must not be treated as JSON (responseType "blob" keeps them untouched).
  */
-export const exportData = async (format: "json" | "csv" = "json") => {
+export const exportData = async (format: "json" | "csv" | "xlsx" = "json") => {
   const res = await api.get("/export", {
     params: { format },
-    responseType: format === "csv" ? "blob" : "json",
+    responseType: format === "json" ? "json" : "blob",
   });
   return res.data;
+};
+
+/** Tages-/Wochenbericht als PDF-Bytes (Runde 4, Punkt 18; Admin). */
+export const fetchReport = async (kind: "daily" | "weekly", day?: string) => {
+  const res = await api.get(`/reports/${kind}.pdf`, {
+    params: day ? { date: day } : undefined,
+    responseType: "blob",
+  });
+  return res.data as Blob;
 };
 
 // ---- Number ranges ----------------------------------------------------------
@@ -428,6 +437,7 @@ export type HealthInfo = {
   scheduler: "running" | "stopped";
   last_export: string | null;
   last_backup: string | null;
+  last_nextcloud_upload?: string | null;
   version: string;
 };
 

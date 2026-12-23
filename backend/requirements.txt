@@ -9,3 +9,6 @@ python-multipart
 apscheduler>=3.10.4
 pyotp
 qrcode
+openpyxl
+fpdf2
+requests
