@@ -11,8 +11,8 @@ export default function ReturnDialog({ band, onClose, onSaved }) {
     setError("");
     setSaving(true);
     try {
-      await returnBand(band.id);
-      onSaved();
+      const res = await returnBand(band.id);
+      onSaved(res);
     } catch (err) {
       setError(err.response?.data?.detail || i18n["error.generic"]);
       setSaving(false);

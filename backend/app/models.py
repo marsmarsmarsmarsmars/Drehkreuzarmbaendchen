@@ -408,8 +408,55 @@ class IssueRead(BaseModel):
     person_id: Optional[int] = None
     username: Optional[str] = None
     timestamp: datetime
+    # Runde 6 (Punkt 36): ID des Audit-Log-Eintrags dieser Aktion, damit
+    # das Frontend „Rückgängig" innerhalb von 5 Minuten anbieten kann.
+    audit_id: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class UndoRequest(BaseModel):
+    """Body für ``POST /api/undo`` (Runde 6, Punkt 36)."""
+
+    action_id: int  # ID des Audit-Log-Eintrags der rückgängig zu machenden Aktion
+
+
+class WrongBandCreate(BaseModel):
+    """Body für ``POST /api/bands/{id}/wrong-band`` (Runde 6, Punkt 37)."""
+
+    correct_band_id: int
+    reason: str
+
+
+class SearchPersonHit(BaseModel):
+    id: int
+    name: str
+    email: Optional[str] = None
+
+
+class SearchBandHit(BaseModel):
+    id: int
+    number: int
+    status: str
+    person_name: Optional[str] = None
+    range_name: Optional[str] = None
+
+
+class SearchEventHit(BaseModel):
+    id: int
+    action: str
+    person_name: str
+    band_number: Optional[int] = None
+    timestamp: datetime
+
+
+class SearchResults(BaseModel):
+    """Gruppierte, paginierte Trefferliste der globalen Suche (Punkt 34)."""
+
+    q: str
+    persons: List[SearchPersonHit]
+    bands: List[SearchBandHit]
+    events: List[SearchEventHit]
 
 
 class PersonCreate(BaseModel):

@@ -6,6 +6,7 @@ import {
   deleteNotification,
 } from "../services/api.ts";
 import i18n from "../i18n/de.json";
+import EmptyState from "./EmptyState.jsx";
 
 /**
  * Benachrichtigungshistorie (Punkt 7): alle Benachrichtigungen,
@@ -111,7 +112,7 @@ export default function Notifications() {
       {message && <p className="mb-3 text-green-400">{message}</p>}
 
       {items.length === 0 ? (
-        <p>{i18n["notifications.empty"]}</p>
+        <EmptyState icon="🔔" text={i18n["notifications.empty"]} />
       ) : (
         <ul className="space-y-2">
           {items.map((note) => (

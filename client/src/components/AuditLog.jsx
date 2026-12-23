@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { fetchAuditLog } from "../services/api.ts";
 import i18n from "../i18n/de.json";
+import EmptyState from "./EmptyState.jsx";
 
 const PAGE_SIZE = 50;
 
@@ -150,7 +151,7 @@ export default function AuditLog() {
       {error && <p className="mb-3 text-red-400">{error}</p>}
 
       {data && data.items.length === 0 && (
-        <p id="audit-empty">{i18n["audit.empty"]}</p>
+        <EmptyState id="audit-empty" icon="📜" text={i18n["audit.empty"]} />
       )}
 
       {data && data.items.length > 0 && (

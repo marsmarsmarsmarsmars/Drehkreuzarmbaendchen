@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import Login from "./components/Login.jsx";
 import SetupAdmin from "./components/SetupAdmin.jsx";
@@ -21,15 +21,43 @@ import Stats from "./components/Stats.jsx";
 import Live from "./components/Live.jsx";
 import Notifications from "./components/Notifications.jsx";
 import NotificationBell from "./components/NotificationBell.jsx";
+import GlobalSearch from "./components/GlobalSearch.jsx";
+import ThemeToggle from "./components/ThemeToggle.jsx";
+import ShortcutsOverlay from "./components/ShortcutsOverlay.jsx";
+import useHotkeys from "./hooks/useHotkeys.js";
+import { applyTheme } from "./components/ThemeToggle.jsx";
 import { useAuth } from "./services/api.ts";
 
 export default function App() {
   const { token, role } = useAuth();
+  const [showShortcuts, setShowShortcuts] = useState(false);
+
+  // Theme früh anwenden (Runde 6, Punkt 38), damit beim ersten Rendern
+  // keine falsche Farbigkeit aufblitzt.
+  React.useEffect(() => {
+    let mode = "auto";
+    try {
+      mode = localStorage.getItem("theme") || "auto";
+    } catch {
+      /* ignorieren */
+    }
+    applyTheme(mode);
+  }, []);
+
+  // Tastaturkürzel (Punkt 39): ? öffnet das Kürzel-Overlay.
+  useHotkeys({ onHelp: () => setShowShortcuts(true) });
 
   return (
     <div className="flex h-screen">
       <Sidebar />
       {token && <NotificationBell />}
+      {token && (
+        <div className="fixed top-2 right-14 z-30 flex items-center gap-2">
+          <GlobalSearch />
+          <ThemeToggle />
+        </div>
+      )}
+      {showShortcuts && <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />}
       <div className="flex-1 min-w-0 overflow-auto p-4 md:ml-64">
         <Routes>
           <Route path="/" element={<Login />} />

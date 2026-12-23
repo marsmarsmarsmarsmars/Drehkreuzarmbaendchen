@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from . import models, auth
@@ -273,8 +273,8 @@ def create_bands_for_range(db: Session, range_id: int) -> int:
     """
     nr = get_number_range(db, range_id)
     existing = {
-        b.number
-        for (b,) in db.query(models.Band.number)
+        row[0]
+        for row in db.query(models.Band.number)
         .filter(models.Band.number >= nr.range_start, models.Band.number <= nr.range_end)
         .all()
     }
@@ -959,20 +959,25 @@ def add_audit_log(
     entity_id: Optional[int] = None,
     detail: Optional[dict] = None,
     ip: Optional[str] = None,
-) -> None:
-    """Append an entry to the audit log (does not commit – caller commits)."""
-    db.add(
-        models.AuditLog(
-            ts=datetime.utcnow(),
-            user_id=user_id,
-            action=action,
-            entity=entity,
-            entity_id=entity_id,
-            detail=json.dumps(detail, ensure_ascii=False) if detail is not None else None,
-            ip=ip,
-        )
+) -> models.AuditLog:
+    """Append an entry to the audit log (does not commit – caller commits).
+
+    Runde 6 (Punkt 36): gibt den Eintrag zurück, damit die Aufrufer die
+    Eintrags-ID für „Rückgängig" verwenden können.
+    """
+    entry = models.AuditLog(
+        ts=datetime.utcnow(),
+        user_id=user_id,
+        action=action,
+        entity=entity,
+        entity_id=entity_id,
+        detail=json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+        ip=ip,
     )
+    db.add(entry)
     db.commit()
+    db.refresh(entry)
+    return entry
 
 
 def get_audit_log(
@@ -1176,4 +1181,151 @@ def set_reminder_sent(db: Session, issue_id: int) -> None:
     if issue is not None:
         issue.reminder_sent_at = datetime.utcnow()
         db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Runde 6: globale Suche, Rückgängig, „Falsches Bändchen" (Punkte 34, 36, 37)
+# ---------------------------------------------------------------------------
+
+def search_all(db: Session, q: str, limit: int = 10) -> dict:
+    """Teiltreffer-basierte globale Suche (Punkt 34), gruppiert nach Typ.
+
+    Durchsucht Personen (Name, Vorname, E-Mail), Bändchen (Nummer,
+    Nummernkreis-Name) und Ereignisse (Person + Bändchen-Nummer).  ``limit``
+    gilt je Gruppe.  Wie groß die Datenbasis auch ist – ``LIKE``/``ILIKE``
+    ist auf dieser Größenordnung problemlos index-freundlich genug.
+    """
+    q = (q or "").strip()
+    like = f"%{q}%"
+
+    person_rows = (
+        db.query(models.Person)
+        .filter(
+            or_(
+                models.Person.surname.ilike(like),
+                models.Person.given_name.ilike(like),
+                models.Person.email.ilike(like),
+            )
+        )
+        .order_by(models.Person.surname, models.Person.given_name, models.Person.id)
+        .limit(limit)
+        .all()
+    )
+
+    band_rows = (
+        db.query(models.Band)
+        .outerjoin(models.NumberRange, models.Band.range_id == models.NumberRange.id)
+        .filter(
+            or_(
+                models.Band.number.like(like),
+                models.NumberRange.name.ilike(like),
+            )
+        )
+        .order_by(models.Band.number, models.Band.id)
+        .limit(limit)
+        .all()
+    )
+
+    event_rows = (
+        db.query(models.Issue)
+        .outerjoin(models.Band, models.Issue.band_id == models.Band.id)
+        .filter(
+            or_(
+                models.Issue.person_name.ilike(like),
+                models.Band.number.like(like),
+            )
+        )
+        .order_by(models.Issue.timestamp.desc(), models.Issue.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+    return {
+        "q": q,
+        "persons": [
+            {"id": p.id, "name": p.full_name, "email": p.email}
+            for p in person_rows
+        ],
+        "bands": [
+            {
+                "id": b.id,
+                "number": b.number,
+                "status": b.status,
+                "person_name": b.person.full_name if b.person is not None else None,
+                "range_name": b.range.name if b.range is not None else None,
+            }
+            for b in band_rows
+        ],
+        "events": [
+            {
+                "id": i.id,
+                "action": i.action,
+                "person_name": i.person_name,
+                "band_number": i.band.number if i.band is not None else None,
+                "timestamp": i.timestamp,
+            }
+            for i in event_rows
+        ],
+    }
+
+
+def get_audit_entry(db: Session, audit_id: int) -> Optional[models.AuditLog]:
+    """Einzelnen Audit-Log-Eintrag laden (für Undo-Prüfung, Punkt 36)."""
+    return db.query(models.AuditLog).filter(models.AuditLog.id == audit_id).first()
+
+
+def is_action_undone(db: Session, action_id: int) -> bool:
+    """Prüft, ob für einen Audit-Eintrag bereits ein Undo-Eintrag existiert."""
+    return (
+        db.query(models.AuditLog)
+        .filter(
+            models.AuditLog.action == "undo",
+            models.AuditLog.entity == "audit_log",
+            models.AuditLog.entity_id == action_id,
+        )
+        .count()
+        > 0
+    )
+
+
+def wrong_band_correction(
+    db: Session,
+    band_id: int,
+    correct_band_id: int,
+    user_id: int,
+) -> dict:
+    """„Falsches Bändchen"-Korrektur (Punkt 37).
+
+    Das falsch ausgegebene Bändchen (``band_id``, muss ausgegeben sein) wird
+    zurückgenommen und das korrekt gemeinte Bändchen (``correct_band_id``,
+    muss verfügbar sein) an dieselbe Person ausgegeben.  Beide Schritte
+    laufen über die bestehende Issue/Return-Logik, sodass der Verlauf
+    (Statistik) konsistent bleibt.
+    """
+    if band_id == correct_band_id:
+        raise HTTPException(status_code=400, detail="Zwei verschiedene Bänder erforderlich")
+    band = get_band(db, band_id)
+    correct = get_band(db, correct_band_id)
+    if band.status != BAND_ISSUED:
+        raise HTTPException(
+            status_code=400,
+            detail="Ursprungsbändchen ist nicht ausgegeben – Korrektur nicht möglich",
+        )
+    if correct.status != BAND_AVAILABLE:
+        raise HTTPException(
+            status_code=400,
+            detail="Ziel-Bändchen ist nicht verfügbar (Status: %s)" % correct.status,
+        )
+    person = _person_of_band(db, band)
+    if person is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Ursprungsbändchen ist nicht einer Person zugeordnet – Korrektur nicht möglich",
+        )
+    # Falsch ausgegebenes Band zurücknehmen, korrekt gemeintes ausgeben.
+    # Beide Schritte laufen über die bestehende Issue/Return-Logik, damit
+    # der Verlauf (Statistik) konsistent bleibt.
+    return_band(db, band_id, user_id)
+    issue_band(db, correct_band_id, user_id, person=person)
+    return {"band_id": band.id, "correct_band_id": correct.id, "person_id": person.id}
 

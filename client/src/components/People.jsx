@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { fetchPersons } from "../services/api.ts";
 import { Link, useLocation } from "react-router-dom";
 import i18n from "../i18n/de.json";
+import EmptyState from "./EmptyState.jsx";
 
 export default function People() {
   const location = useLocation();
@@ -21,7 +22,14 @@ export default function People() {
         <p className="mb-3 text-green-400">{location.state.message}</p>
       )}
       {error && <p className="mb-3 text-red-400">{error}</p>}
-      {people.length === 0 && <p className="mb-3">{i18n["empty.none"]}</p>}
+      {people.length === 0 && (
+        <EmptyState
+          icon="👥"
+          text={i18n["empty.persons"]}
+          ctaLabel={i18n["empty.persons.cta"]}
+          ctaTo="/people/create"
+        />
+      )}
       {people.length > 0 && (
         <div className="overflow-x-auto">
           <table className="min-w-full bg-moon-800 text-white">

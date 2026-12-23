@@ -10,6 +10,7 @@ import {
 } from "../services/api.ts";
 import ConfirmDialog from "./ConfirmDialog.jsx";
 import i18n from "../i18n/de.json";
+import EmptyState from "./EmptyState.jsx";
 
 export default function Groups() {
   const [groups, setGroups] = useState([]);
@@ -163,7 +164,7 @@ export default function Groups() {
         </button>
       </form>
 
-      {groups.length === 0 && <p className="mb-3">{i18n["groups.empty"]}</p>}
+      {groups.length === 0 && <EmptyState icon="👬" text={i18n["groups.empty"]} />}
 
       <div className="space-y-4">
         {groups.map((g) => {
