@@ -153,6 +153,48 @@ export const fetchReport = async (kind: "daily" | "weekly", day?: string) => {
   return res.data as Blob;
 };
 
+// ---- Statistiken (Runde 5) ----------------------------------------------------
+export const fetchStatsSummary = async () => {
+  const res = await api.get("/stats/summary");
+  return res.data;
+};
+
+export const fetchStatsSeries = async (granularity: "day" | "week" | "month" = "day", days = 30) => {
+  const res = await api.get("/stats/series", { params: { granularity, days } });
+  return res.data;
+};
+
+export const fetchStatsAvailability = async (days = 7) => {
+  const res = await api.get("/stats/availability", { params: { days } });
+  return res.data;
+};
+
+export const fetchStatsTop = async (metric: "persons" | "bands" = "persons", days = 30) => {
+  const res = await api.get("/stats/top", { params: { metric, days } });
+  return res.data;
+};
+
+export const fetchStatsGroups = async (days = 30) => {
+  const res = await api.get("/stats/groups", { params: { days } });
+  return res.data;
+};
+
+export const fetchStatsCsv = async (days = 30) => {
+  const res = await api.get("/stats/export.csv", { params: { days }, responseType: "blob" });
+  return res.data as Blob;
+};
+
+export const fetchStatsPdf = async (days = 30) => {
+  const res = await api.get("/reports/stats.pdf", { params: { days }, responseType: "blob" });
+  return res.data as Blob;
+};
+
+/** Öffentliche Live-Daten für den TV/Wand-Modus (Punkt 31, pin-frei). */
+export const fetchLive = async () => {
+  const res = await api.get("/live", { baseURL: "/api" });
+  return res.data;
+};
+
 // ---- Number ranges ----------------------------------------------------------
 export type RangeFields = {
   name?: string;

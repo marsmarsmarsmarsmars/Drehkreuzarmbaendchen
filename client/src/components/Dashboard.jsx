@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { fetchBands, exportData, fetchReport, fetchHealthz } from "../services/api.ts";
+import { fetchBands, exportData, fetchReport, fetchHealthz, fetchStatsSummary } from "../services/api.ts";
 import BandTable from "./BandTable.jsx";
 import i18n from "../i18n/de.json";
 
@@ -9,6 +9,19 @@ export default function Dashboard() {
   const [lastExport, setLastExport] = useState(null);
   const [health, setHealth] = useState(null);
   const [healthError, setHealthError] = useState(false);
+  const [summary, setSummary] = useState(null);
+
+  const loadSummary = useCallback(async () => {
+    try {
+      setSummary(await fetchStatsSummary());
+    } catch {
+      // Statistik ist nicht kritisch für das Dashboard
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
 
   const loadBands = useCallback(async () => {
     try {
@@ -126,6 +139,24 @@ export default function Dashboard() {
         )}
       </div>
       {error && <p className="mb-3 text-red-400">{error}</p>}
+      {/* Kennzahlen-Kacheln (Punkt 25) – nur für Rollen mit Statistikzugriff */}
+      {summary && (
+        <div id="dashboard-summary-tiles" className="mb-4 grid grid-cols-3 md:grid-cols-6 gap-2 text-center">
+          {[
+            ["dashboard.tile.issuedToday", summary.issued_today],
+            ["dashboard.tile.issuedMonth", summary.issued_month],
+            ["dashboard.tile.currentlyOut", summary.currently_out],
+            ["dashboard.tile.available", summary.available],
+            ["dashboard.tile.lost", summary.lost],
+            ["dashboard.tile.total", summary.total],
+          ].map(([key, value]) => (
+            <div key={key} className="bg-moon-800 rounded p-2">
+              <div className="text-xl font-bold text-white">{value}</div>
+              <div className="text-xs text-moon-200">{i18n[key]}</div>
+            </div>
+          ))}
+        </div>
+      )}
       {bands.length === 0 ? (
         <p className="mb-3">{i18n["dashboard.empty"]}</p>
       ) : (

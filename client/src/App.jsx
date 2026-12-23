@@ -17,6 +17,8 @@ import UserCreate from "./components/UserCreate.jsx";
 import UserEdit from "./components/UserEdit.jsx";
 import AuditLog from "./components/AuditLog.jsx";
 import SelfService from "./components/SelfService.jsx";
+import Stats from "./components/Stats.jsx";
+import Live from "./components/Live.jsx";
 import Notifications from "./components/Notifications.jsx";
 import NotificationBell from "./components/NotificationBell.jsx";
 import { useAuth } from "./services/api.ts";
@@ -41,6 +43,8 @@ export default function App() {
           <Route path="/people/import" element={token ? <PeopleImport /> : <Navigate to="/login" replace />} />
           <Route path="/people/:personId/edit" element={token ? <PersonEdit /> : <Navigate to="/login" replace />} />
           <Route path="/groups" element={token ? <Groups /> : <Navigate to="/login" replace />} />
+          <Route path="/stats" element={token && (role === "admin" || role === "staff") ? <Stats /> : <Navigate to={token ? "/dashboard" : "/login"} replace />} />
+          <Route path="/live" element={<Live />} />
           <Route path="/notifications" element={token ? <Notifications /> : <Navigate to="/login" replace />} />
           <Route path="/settings" element={token ? <Settings /> : <Navigate to="/login" replace />} />
           <Route path="/selfservice" element={token ? <SelfService /> : <Navigate to="/login" replace />} />
