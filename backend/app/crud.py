@@ -5,6 +5,7 @@ All functions receive a SQLAlchemy ``Session`` object.  They raise
 """
 
 import json
+import time
 from datetime import date, datetime
 from typing import List, Optional
 
@@ -1328,4 +1329,44 @@ def wrong_band_correction(
     return_band(db, band_id, user_id)
     issue_band(db, correct_band_id, user_id, person=person)
     return {"band_id": band.id, "correct_band_id": correct.id, "person_id": person.id}
+
+
+# ---------------------------------------------------------------------------
+# Idempotenz for offline sync (Runde 7, Punkt 35)
+# ---------------------------------------------------------------------------
+
+def get_idempotency(db: Session, key: str) -> Optional[models.IdempotencyKey]:
+    """Liefert den gespeicherten Idempotenzschlüssel (falls nicht abgelaufen)."""
+    return db.query(models.IdempotencyKey).filter(models.IdempotencyKey.key == key).first()
+
+
+def store_idempotency(
+    db: Session,
+    key: str,
+    status_code: int,
+    response_body: str,
+    ttl_seconds: float,
+) -> None:
+    """Speichert einen verarbeiteten Idempotenzschlüssel (mit TTL).
+
+    Zusammen mit dem TTL-Aufäumen bleibt die Tabelle klein; abgelaufene
+    Schlüssel werden beim nächsten Speichern entfernt.
+    """
+    now = time.time()
+    # Abgelaufene Schlüssel wegwerfen (lazy, hält die Tabelle klein).
+    db.query(models.IdempotencyKey).filter(models.IdempotencyKey.ts < now - ttl_seconds).delete()
+    existing = db.query(models.IdempotencyKey).filter(models.IdempotencyKey.key == key).first()
+    if existing is not None:
+        # Gleicher Schlüssel erneut (Race) → ersten Stand behalten.
+        return
+    db.add(
+        models.IdempotencyKey(
+            key=key,
+            ts=now,
+            response_body=response_body,
+            status_code=status_code,
+        )
+    )
+    db.commit()
+
 

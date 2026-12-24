@@ -24,6 +24,7 @@ from typing import Optional, List
 from sqlalchemy import (
     Boolean,
     Column,
+    Float,
     Integer,
     String,
     Text,
@@ -245,6 +246,21 @@ class Notification(Base):
     type = Column(String, nullable=False, index=True)
     message = Column(Text, nullable=False)
     read = Column(Boolean, nullable=False, default=False)
+
+
+class IdempotencyKey(Base):
+    """Idempotenzschlüssel für Offline-Sync (Runde 7, Punkt 35).
+
+    Der Client sendet bei Schreib-Operationen (Tresen-Workflows) einen
+    ``Idempotency-Key``-Header mit; verarbeitete Schlüssel werden mit
+    TTL gespeichert, sodass doppelte Sync-Anläufe (z. B. nach Abbruch
+    während der Übertragung) keine Duplikate erzeugen.
+    """
+    __tablename__ = "idempotency_keys"
+    key = Column(String, primary_key=True)
+    ts = Column(Float, nullable=False, index=True)  # epoch seconds
+    response_body = Column(Text, nullable=False)    # JSON der ersten Antwort
+    status_code = Column(Integer, nullable=False, default=200)
 
 
 # ---------------------------------------------------------------------------

@@ -339,6 +339,15 @@ Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mi
 * **Nextcloud/WebDAV‑Upload** – Einstellungen → Gruppe „Nextcloud": aktivieren, URL, Zielordner und API‑Token hinterlegen. Nach jedem automatischen Export werden `export.json`, `export.csv` und `export.xlsx` per WebDAV‑`PUT` hochgeladen (Zielordner wird bei Bedarf angelegt). Fehler erzeugen eine Benachrichtigung + Audit‑Log‑Eintrag; der letzte Upload ist im Dashboard‑Footer (Health) sichtbar. Manuell: `POST /api/nextcloud/upload` (Admin).
 * **Health‑Check** (`/healthz`) zeigt zusätzlich `last_backup` und `last_nextcloud_upload`.
 
+### Offline‑Modus & Schreib‑Warteschlange (Tresen‑Workflows)
+Die Tresen‑Arbeitsplätze sollen auch dann weiterarbeiten können, wenn die Verbindung zum Server kurz ausfällt.
+
+* **Offline‑Banner:** Sobald die App offline ist und Schreib‑Operationen in der Warteschlange liegen, erscheint oben der Hinweis „Offline – N Änderungen in Warteschlange". Nach Wieder Online wird automatisch synchronisiert.
+* **Warteschlange (IndexedDB):** Die Tresen‑Schreib‑Operationen **Ausgabe, Rückgabe, Verlust, Tausch, Reservierung/Reservierung stornieren, „Falsches Bändchen" sowie Personen anlegen** laufen offline nicht verloren: Sie werden in eine lokale IndexedDB‑Queue (`client/src/services/offlineQueue.js`) geschrieben und beim nächsten Online‑Moment in Reihenfolge (FIFO) an die API gesendet (Sync‑Worker: `online`‑Event + 30‑Sekunden‑Intervall). Einstellungen, Importe und Benutzerverwaltung bleiben bewusst online‑Pflicht.
+* **Idempotenz (Backend):** Jeder Schreib‑Request trägt einen `Idempotency-Key` (UUID). Das Backend speichert verarbeitete Schlüssel 24 h (Tabelle `idempotency_keys`, TTL‑Purge bei Zugriff); ein wiederholter Request mit gleichem Schlüssel bekommt die erste Antwort erneut – doppelte Sync-Anläufe erzeugen deshalb keine Duplikate.
+* **Konflikte:** Scheitert ein sync‑Eintrag am Server (z. B. Bändchen ist inzwischen zurückgenommen), gilt „der Server‑Stand gewinnt": der Eintrag wird im Banner als Konflikt markiert und kann dort einzeln verworfen werden.
+* **Lesedaten offline:** Der Service Worker hält `GET`‑API‑Antworten als Fallback bereit (network‑first), damit Dashboard/Personenlisten auch offline lesbar bleiben.
+
 ---
 
 ## Anleitung verfügbar im System
@@ -351,7 +360,7 @@ Das Frontend ist eine installierbare Progressive Web App: Manifest, Icons (192/5
 2. Menü → **„App installieren"** (bzw. „Zum Home‑Screen hinzufügen").
 3. Das App‑Icon erscheint auf dem Startbildschirm; die App startet vollbild ohne Browser‑Oberfläche.
 
-Der Service Worker cacht die statischen Assets der App‑Shell, damit die Oberfläche auch bei schwachem Netz sofort startet; Daten werden dabei immer direkt vom Server geladen (API‑Requests werden nie aus dem Cache bedient).
+Der Service Worker cacht die statischen Assets der App-Shell, damit die Oberfläche auch bei schwachem Netz sofort startet. Zusätzlich hält er `GET`-/api-Antworten (Lesedaten) als Offline-Fallback bereit: Im Netz hat dabei immer die aktuelle Server-Antwort Vorrang (network-first); ohne Verbindung werden die gecachten Lesedaten angezeigt, bis die Verbindung wieder besteht.
 
 ## Sicherheit & Rollen
 
