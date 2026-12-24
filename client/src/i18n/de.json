@@ -409,6 +409,49 @@
         "Kürzel wirken nicht, während ein Textfeld fokusiert ist."
       ],
       "help": "Tipp: Kürzel funktionieren nur außerhalb von Textfeldern; Esc schließt immer jeden Dialog."
+    },
+    {
+      "title": "Suche, Undo & Korrekturen",
+      "intro": "Schnelle Korrekturen im Tresen-Alltag.",
+      "points": [
+        "Globale Suche: „/“ fokussiert das Suchfeld oben rechts; gesucht wird über Personen, Bändchen und das Ereignis-Journal – Pfeiltasten navigieren, Enter öffnet (Person → Bearbeiten, Bändchen → Übersicht).",
+        "Rückgängig (Undo): Nach Ausgabe, Rückgabe oder Verlustmeldung erscheint 5 s eine Undo-Schleife; sie macht die eigene letzte Aktion innerhalb von 5 Minuten rückgängig (Doppel-Undo wird abgelehnt).",
+        "Falsches Bändchen: Der Button „Falsches Bändchen?“ in der Bändchen-Übersicht nimmt ein falsch ausgegebenes Bändchen zurück und gibt das korrekt gemeinte an dieselbe Person – Begründung ist Pflicht und landet im Audit-Log.",
+        "Leere Listen zeigen eine Hinweiskarte mit Aktions-Button statt einer nackten Tabelle (Onboarding)."
+      ],
+      "help": "Tipp: Undo wirkt nur für die eigene letzte Aktion und nur innerhalb von 5 Minuten."
+    },
+    {
+      "title": "Offline-Modus",
+      "intro": "Der Tresen-Arbeitsplatz arbeitet weiter, auch wenn die Verbindung zum Server kurz ausfällt.",
+      "points": [
+        "Offline erscheint ein Banner mit der Zahl der gepufferten Änderungen; Tresen-Schreib-Aktionen (Ausgabe, Rückgabe, Verlust, Tausch, Reservierung/Storno, Falsches Bändchen, Person anlegen) werden lokal in eine Warteschlange geschrieben (IndexedDB).",
+        "Nach Wieder Online wird die Warteschlange automatisch der Reihe nach synchronisiert; vom Server abgelehnte Einträge (Konflikte, z. B. Bändchen ist bereits zurückgenommen) werden im Banner markiert und können einzeln verworfen werden – der Server-Stand gewinnt.",
+        "Lesedaten bleiben offline verfügbar: Der Service Worker bedient gecachte GET-Antworten (network-first; im Netz hat immer die aktuelle Server-Antwort Vorrang).",
+        "Einstellungen, Importe und Benutzerverwaltung brauchen bewusst eine Online-Verbindung."
+      ],
+      "help": "Tipp: Jeder gepufferte Schreib-Vorgang trägt einen Idempotency-Key – mehrfaches Sync bleibt ohne Duplikate."
+    },
+    {
+      "title": "Benachrichtigungen & Erinnerungen",
+      "intro": "In-App-Benachrichtigungszentrum, Rückgabe-Erinnerungen und E-Mail-Vorlagen.",
+      "points": [
+        "Die Glocke oben rechts öffnet das In-App-Benachrichtigungszentrum: Systemereignisse (z. B. Verlust, Backup-Fehler, Integritätswarnung, Webhook-Fehler) werden dort gesammelt; der Badge zeigt die Zahl ungelesener Einträge.",
+        "Rückgabe-Erinnerung: Unter Einstellungen → „Erinnerungen“ aktivieren und den Schwellwert in Tagen angeben – offene Ausgaben, die älter als X Tage sind, werden täglich erinnert (Duplikate werden unterbunden; erneute Erinnerung frühestens nach 7 Tagen).",
+        "E-Mail-Vorlagen: Unter Einstellungen → „Vorlagen“ werden Betreff und Text pro Ereignis (Ausgabe, Rückgabe, Verlust, Person neu angelegt, Erinnerung) editiert; leer lassen nutzt die Standard-Vorlage."
+      ],
+      "help": "Tipp: Welche Ereignisse überhaupt eine E-Mail auslösen, steht unter Einstellungen → „Ereignisse“."
+    },
+    {
+      "title": "Einstellungen, Audit-Log & Health",
+      "intro": "Zentrale Systemverwaltung und Überwachung.",
+      "points": [
+        "Unter „Einstellungen“ sind alle System-Konfigurationen gruppiert: E-Mail (SMTP, Absender, Empfänger), Ereignisse, Vorlagen, Webhooks, Nextcloud, Backup, Schwellwerte, Auto-Export, Erinnerungen, OIDC-Anmeldung und Sicherheit (2FA).",
+        "Audit-Log (nur Admin): erfasst alle sensiblen Vorgänge (An- und fehlgeschlagene Logins, Ausgabe, Rückgabe, Verlust, Tausch, Reservierung, Einstellungs-Änderungen, Backups) mit Zeit, Benutzer und Details – im UI filterbar nach Entität, Aktion, Benutzer und Zeitraum.",
+        "Login-Historie: Erfolgreiche und fehlgeschlagene Anmeldungen sind Teil des Audit-Logs (Aktion „login_failed“ bei Fehlversuchen).",
+        "Health-Check: /healthz meldet Datenbank-Status, Scheduler-Zustand sowie die Zeitstempel des letzten Exports, Backups und Nextcloud-Uploads; der Dashboard-Footer zeigt den aktuellen Stand."
+      ],
+      "help": "Tipp: Passwort-Felder werden maskiert („***“) zurückgegeben; leer lassen behält den bestehenden Wert bei."
     }
   ],
   "users.title": "Benutzerverwaltung",

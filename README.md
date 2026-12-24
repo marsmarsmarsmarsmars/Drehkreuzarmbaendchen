@@ -130,6 +130,7 @@ Der Helper pullt die neuesten Änderungen, installiert neue Python‑Abhängigke
 
 * **API‑Dokumentation** – automatisch verfügbar unter `http://localhost:8000/docs`
 * **Export‑Verzeichnis** – `backend/export/` enthält `export.json` und `export.csv`
+* **Continuous Integration** (Punkt 48) – GitHub Actions (`.github/workflows/ci.yml`) prüft bei jedem Push auf `main` und jedem Pull Request: Backend‑Import + Unit‑Tests (pytest), Frontend‑Build sowie die E2E‑Suite (Playwright/Chromium). `.github/workflows/build-frontend.yml` baut zusätzlich das Frontend‑Archiv für die Pi‑Installation.
 
 ---
 
@@ -183,6 +184,7 @@ Viel Spaß beim Entwickeln!
 - **Einstellungen**
   - **Nummernkreise** – Nummernkreis‑Verwaltung.
   - **Benutzerverwaltung** – Benutzer und Rollen verwalten (nur Admin).
+  - **System‑Konfiguration** – E‑Mail, Ereignisse, Vorlagen, Webhooks, Nextcloud, Backup, Schwellwerte, Auto‑Export, Erinnerungen, OIDC‑Anmeldung und Sicherheit (2FA).
 - **Anleitung** – Bedienungsanleitung im System (der Inhalt entspricht den nachfolgenden Abschnitten dieser README).
 
 ### Nummernkreise und Bänder
@@ -334,6 +336,18 @@ Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mi
 * **Empty‑States** – leere Listen (Bändchen, Personen, Gruppen, Benachrichtigungen, Audit‑Log, Nummernkreise) zeigen eine iconische Hinweiskarte mit passendem Aktions‑Button statt einer nackten Tabelle.
 * **Hilfe‑Tipps im Leitfaden** – jede Guide‑Sektion hat einen „Hilfe“-Hinweis mit Querverweis auf die passende Systemübersicht.
 
+### Einstellungen, Audit‑Log & Health
+* **Einstellungscenter** (Admin) – Menü „Einstellungen“ bündelt alle System‑Konfiguration in Gruppen: **E‑Mail** (SMTP‑Zugang, Absender, Empfängerliste), **Ereignisse** (welche Ereignisse eine E‑Mail auslösen), **Vorlagen** (Betreff/Text je Ereignis, Deutsch, editierbar), **Webhooks**, **Nextcloud**, **Backup** (Uhrzeit, Aufbewahrung), **Schwellwerte** (Warnung bei wenig freien Bändern bzw. Nummernkreis‑Ablauf), **Auto‑Export** (Intervall), **Erinnerungen**, **OIDC‑Anmeldung** und **Sicherheit** (2FA). Passwort‑Felder werden maskiert (`***`) zurückgegeben; leer lassen behält den bestehenden Wert.
+* **Audit‑Log** (`GET /api/audit-log`, Admin) – alle sensiblen Vorgänge (Login, fehlgeschlagene Logins, Ausgabe, Rückgabe, Verlust, Tausch, Reservierung, Einstellungs‑Änderungen, Backups, …) mit Zeitstempel, Benutzer, Entität, Aktion und Details; im UI filterbar nach Entität, Aktion, Benutzer und Zeitraum (Punkte 44 + 14: Die Login‑Historie ist Teil des Audit‑Logs).
+* **Health‑Check** (`GET /healthz`, Punkt 49) – Datenbank‑Status, Scheduler‑Zustand sowie Zeitstempel des letzten Exports, Backups und Nextcloud‑Uploads; der Dashboard‑Footer zeigt den aktuellen Stand.
+
+### Benachrichtigungen, Erinnerungen & Webhooks
+* **In‑App‑Benachrichtigungszentrum** (Punkt 7) – Glocke im Header mit Badge für ungelesene Einträge; Systemereignisse (z. B. Verlust, Backup‑Fehler, Integritätswarnung, Webhook‑Fehler) werden gesammelt (`GET /api/notifications`, `POST /api/notifications/read-all`).
+* **SMTP‑E‑Mail‑Versand** (Punkt 1) – Einstellungen → „E‑Mail": Host, Port, TLS, Benutzer, Passwort, Absender; Empfängerliste kommagetrennt.
+* **E‑Mail‑Vorlagen** (Punkt 2) – Einstellungen → „Vorlagen": Betreff und Text je Ereignis (Ausgabe, Rückgabe, Verlust, Person neu angelegt, Erinnerung) editieren; leer lassen nutzt die Standard‑Vorlage.
+* **Rückgabe‑Erinnerung** (Punkt 3) – Einstellungen → „Erinnerungen": aktivieren, Schwellwert in Tagen, tägliche Uhrzeit (HH:MM, Default 07:00). Offene Ausgaben älter als X Tage werden täglich erinnert (Duplikat‑Schutz; erneute Erinnerung frühestens nach 7 Tagen); manuell auslösbar: `POST /api/reminders/run` (Admin).
+* **Webhooks** (Punkt 21) – Einstellungen → „Webhooks": URL, aktive Ereignisse, optionales Secret (HMAC‑Signatur); beim Speichern wird pro aktivem Ereignis eine Test‑Nachricht zur Prüfung gesendet.
+
 ### Backups, Integrität & Nextcloud
 * **Tägliches SQLite‑Backup** – der Wartungs‑Worker sichert die Datenbank zu `backend/export/backups/data-JJJJMMTT-HHMMSS.sqlite3` (per `VACUUM INTO`, konsistent, ohne App‑Stop). Uhrzeit über Einstellung `backup.time` (Default 03:00), Aufbewahrung über `backup.retention_days` (Default 14 Tage; ältere Dateien werden gelöscht). Manuell: `POST /api/backup/run` (Admin).
 * **Integritätsprüfung** – `POST /api/integrity/check` (Admin) führt `PRAGMA integrity_check` aus. Bei Befund: Alarm‑Benachrichtigung + Audit‑Log; ein *geprüft gutes* Backup wird als `data/data.db.restore-<Zeitstempel>` abgelegt (die laufende DB wird **nicht** automatisch überschrieben – Hinweis in der Benachrichtigung enthält die Wiederherstellungsschritte).
@@ -352,7 +366,7 @@ Die Tresen‑Arbeitsplätze sollen auch dann weiterarbeiten können, wenn die Ve
 ---
 
 ## Anleitung verfügbar im System
-Die komplette Bedienungsanleitung steht direkt über den Menüpunkt **„Anleitung"** im Frontend bereit. Sie umfasst die Abschnitte **Ersteinrichtung, Nummernkreise und Bänder, Band ausgeben (ISSUE), Band zurücknehmen (RETURN), Band reservieren, Verlust melden und wieder auffinden, Band tauschen, Personen importieren (CSV, XML, JSON), Trainingsgruppen sowie Historie und Export**. Der Inhalt entspricht den Abschnitten „Anwendung – Menü und Funktionen" dieser README – beide bleiben gemeinsam aktuell.
+Die komplette Bedienungsanleitung steht direkt über den Menüpunkt **„Anleitung"** im Frontend bereit. Sie umfasst alle Funktionsbereiche dieser README – von der Ersteinrichtung über Nummernkreise und Tresen‑Workflows (Ausgabe, Rückgabe, Reservierung, Verlust, Tausch), Personen‑Import, Trainingsgruppen, Historie/Export, Statistik, Suche/Undo/Korrekturen, Benachrichtigungen, Offline‑Modus bis zu Rollen, 2FA und OAuth. Der Inhalt entspricht den Abschnitten „Anwendung – Menü und Funktionen" und „Sicherheit & Rollen" dieser README – beide bleiben gemeinsam aktuell.
 
 ## PWA für Android (als App installieren)
 Das Frontend ist eine installierbare Progressive Web App: Manifest, Icons (192/512 px) und Service Worker liegen in `client/public/`.
