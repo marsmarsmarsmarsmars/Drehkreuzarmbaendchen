@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import secrets
+import time
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from typing import Generator
@@ -246,6 +247,55 @@ app.add_middleware(
 # Serve built frontend (mount will be done later)
 
 dist_dir = os.path.abspath(os.path.join(BASE_DIR, "..", "client", "dist"))
+
+# ---------------------------------------------------------------------------
+# Idempotency middleware (Runde 7, Punkt 35): offline sync safety
+# ---------------------------------------------------------------------------
+# Clients (offline queue) senden bei Schreib-Operationen einen
+# ``Idempotency-Key``-Header (UUID). Verarbeitete Schlüssel werden 24 h
+# vorgehalten; eine wiederholte Anfrage mit gleichem Schlüssel bekommt die
+# erste Antwort erneut, ohne die Aktion noch einmal auszuführen.
+IDEMPOTENCY_TTL_SECONDS = 24 * 3600
+
+
+@app.middleware("http")
+async def idempotency_middleware(request: Request, call_next):
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return await call_next(request)
+    key = request.headers.get("idempotency-key")
+    if not key:
+        return await call_next(request)
+
+    # Bereits verarbeiteter Schlüssel → gespeicherte Antwort wiedergeben.
+    db = SessionLocal()
+    try:
+        row = crud.get_idempotency(db, key)
+    finally:
+        db.close()
+    if row is not None and time.time() - row.ts < IDEMPOTENCY_TTL_SECONDS:
+        return Response(
+            content=row.response_body,
+            status_code=row.status_code,
+            media_type="application/json",
+        )
+
+    response = await call_next(request)
+    if 200 <= response.status_code < 300:
+        # Antwort-Body einsammeln (funktioniert für JSON und Streaming).
+        chunks = [chunk async for chunk in response.body_iterator]
+        body = b"".join(chunks).decode("utf-8")
+        db = SessionLocal()
+        try:
+            crud.store_idempotency(db, key, response.status_code, body, IDEMPOTENCY_TTL_SECONDS)
+        finally:
+            db.close()
+        return Response(
+            content=body.encode("utf-8"),
+            status_code=response.status_code,
+            media_type=response.media_type,
+            headers=dict(response.headers),
+        )
+    return response
 
 
 # Dependency – provides a DB session per request

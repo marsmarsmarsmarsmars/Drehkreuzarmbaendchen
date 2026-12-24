@@ -24,9 +24,11 @@ import NotificationBell from "./components/NotificationBell.jsx";
 import GlobalSearch from "./components/GlobalSearch.jsx";
 import ThemeToggle from "./components/ThemeToggle.jsx";
 import ShortcutsOverlay from "./components/ShortcutsOverlay.jsx";
+import OfflineBanner from "./components/OfflineBanner.jsx";
 import useHotkeys from "./hooks/useHotkeys.js";
 import { applyTheme } from "./components/ThemeToggle.jsx";
 import { useAuth } from "./services/api.ts";
+import { startOfflineSync } from "./services/offlineQueue.js";
 
 export default function App() {
   const { token, role } = useAuth();
@@ -44,6 +46,10 @@ export default function App() {
     applyTheme(mode);
   }, []);
 
+  // Offline-Sync-Worker starten (Runde 7, Punkt 35): bei jedem online-Event
+  // und alle 30 s wird die Warteschlange an die API gesendet.
+  React.useEffect(() => startOfflineSync(), []);
+
   // Tastaturkürzel (Punkt 39): ? öffnet das Kürzel-Overlay.
   useHotkeys({ onHelp: () => setShowShortcuts(true) });
 
@@ -59,6 +65,7 @@ export default function App() {
       )}
       {showShortcuts && <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />}
       <div className="flex-1 min-w-0 overflow-auto p-4 md:ml-64">
+        {token && <OfflineBanner />}
         <Routes>
           <Route path="/" element={<Login />} />
           <Route path="/login" element={<Login />} />

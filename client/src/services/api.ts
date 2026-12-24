@@ -1,5 +1,6 @@
 import axios from "axios";
 import { useState, useEffect } from "react";
+import { enqueueWrite } from "./offlineQueue.js";
 
 // ---------------------------------------------------------------------------
 // Axios instance – base URL will be proxied by Vite dev server to FastAPI
@@ -17,6 +18,66 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+// ---------------------------------------------------------------------------
+// Offline-fähige Schreib-Operationen (Runde 7, Punkt 35)
+// ---------------------------------------------------------------------------
+// Tresen-Workflows (Ausgabe/Rückgabe/Verlust/Tausch/Reservierung + Personen
+// anlegen) sind offline-fähig:
+//   - online:  Request geht sofort raus, mit Idempotency-Key-Header.
+//   - offline: Request landet in der IndexedDB-Queue (offlineQueue.js) und
+//     wird beim nächsten Online-Moment FIFO gesendet.
+//   - Netzwerkfehler trotz online-Flag: ebenfalls in die Queue.
+// Der Idempotency-Key stellt sicher, dass doppelte Sync-Anläufe keine
+// Duplikate erzeugen (Backend replayt verarbeitete Schlüssel 24 h).
+
+/** Eindeutiger Idempotency-Key (UUID, Fallback für alte Browser). */
+function newIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* fällt durch auf den Fallback unten */
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export type OfflineQueued = { offline: true; queued: true };
+
+/**
+ * Schreib-Request mit Offline-Unterstützung. Liefert bei erfolgreicher
+ * Übertragung die Antwortdaten, offline das Marker-Objekt
+ * `{ offline: true, queued: true }`. Server-Fehler (4xx/5xx mit
+ * Antwort) werden durchgereicht – nur echte Netzwerkfehler wandern in
+ * die Queue.
+ */
+async function offlineWrite(
+  method: "post" | "put" | "patch" | "delete",
+  url: string,
+  data?: unknown,
+): Promise<any> {
+  const key = newIdempotencyKey();
+  const online = typeof navigator === "undefined" || navigator.onLine !== false;
+  if (!online) {
+    await enqueueWrite({ method, url, data: data ?? null, idempotencyKey: key });
+    return { offline: true, queued: true };
+  }
+  try {
+    const res = await api.request({
+      method,
+      url,
+      data: data ?? undefined,
+      headers: { "Idempotency-Key": key },
+    });
+    return res.data;
+  } catch (err: any) {
+    if (err && err.response) throw err; // Server hat geantwortet → Fehler durchreichen
+    await enqueueWrite({ method, url, data: data ?? null, idempotencyKey: key });
+    return { offline: true, queued: true };
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // Simple auth hook – provides token and login / logout helpers
@@ -85,50 +146,47 @@ export const fetchBands = async () => {
   return res.data;
 };
 
-/** Issue a band. Either ``personId`` (preferred) or ``personName`` (free text). */
+/** Issue a band. Either ``personId`` (preferred) or ``personName`` (free text).
+ *  Offline-fähig (Runde 7): ohne Verbindung landet die Anfrage in der Queue. */
 export const issueBand = async (
   bandId: number,
   personName?: string,
   personId?: number,
 ) => {
-  const res = await api.post(`/bands/${bandId}/issue`, {
+  // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
+  return offlineWrite("post", `/bands/${bandId}/issue`, {
     person_name: personName || undefined,
     person_id: personId ?? undefined,
   });
-  // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
-  return res.data;
 };
 
 export const returnBand = async (bandId: number) => {
-  const res = await api.post(`/bands/${bandId}/return`);
   // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
-  return res.data;
+  return offlineWrite("post", `/bands/${bandId}/return`);
 };
 
 export const reserveBand = async (bandId: number, personId: number) => {
-  await api.post(`/bands/${bandId}/reserve`, { person_id: personId });
+  await offlineWrite("post", `/bands/${bandId}/reserve`, { person_id: personId });
 };
 
 export const cancelReserveBand = async (bandId: number) => {
-  await api.post(`/bands/${bandId}/cancel-reserve`);
+  await offlineWrite("post", `/bands/${bandId}/cancel-reserve`);
 };
 
 export const reportBandLoss = async (bandId: number) => {
-  const res = await api.post(`/bands/${bandId}/loss`);
   // Runde 6 (Punkt 36): Antwort enthält ``audit_id`` für „Rückgängig".
-  return res.data;
+  return offlineWrite("post", `/bands/${bandId}/loss`);
 };
 
 export const restoreBand = async (bandId: number) => {
-  await api.post(`/bands/${bandId}/restore`);
+  await offlineWrite("post", `/bands/${bandId}/restore`);
 };
 
 /** Swap two bands of the same person (50 → 811). */
 export const swapBands = async (bandId: number, targetBandId: number) => {
-  const res = await api.post(`/bands/${bandId}/swap`, {
+  return offlineWrite("post", `/bands/${bandId}/swap`, {
     target_band_id: targetBandId,
   });
-  return res.data;
 };
 
 // ---- Runde 6: Suche, Rückgängig, „Falsches Bändchen" (Punkte 34, 36, 37) ----
@@ -146,17 +204,17 @@ export const undoAction = async (actionId: number) => {
 };
 
 /** „Falsches Bändchen"-Korrektur (Punkt 37): falsches Band zurücknehmen,
- *  korrektes Band an dieselbe Person ausgeben. Begründung ist Pflicht. */
+ *  korrektes Band an dieselbe Person ausgeben. Begründung ist Pflicht.
+ *  Offline-fähig (Runde 7). */
 export const wrongBandCorrection = async (
   bandId: number,
   correctBandId: number,
   reason: string,
 ) => {
-  const res = await api.post(`/bands/${bandId}/wrong-band`, {
+  return offlineWrite("post", `/bands/${bandId}/wrong-band`, {
     correct_band_id: correctBandId,
     reason,
   });
-  return res.data;
 };
 
 /** Audit trail of a band (newest first). */
@@ -292,9 +350,9 @@ export const getPerson = async (personId: number) => {
   return res.data;
 };
 
+/** Person anlegen (Tresen-Workflow, offline-fähig – Runde 7). */
 export const createPerson = async (fields: Record<string, string | undefined>) => {
-  const res = await api.post("/persons", fields);
-  return res.data;
+  return offlineWrite("post", "/persons", fields);
 };
 
 export const updatePerson = async (personId: number, fields: Record<string, string | undefined>) => {
@@ -318,10 +376,10 @@ export const personHistory = async (personId: number) => {
   return res.data;
 };
 
-/** Issue an available band to the person (band action from the person view). */
+/** Issue an available band to the person (band action from the person view).
+ *  Offline-fähig (Runde 7). */
 export const issueBandToPerson = async (personId: number, bandId: number) => {
-  const res = await api.post(`/persons/${personId}/issue`, { band_id: bandId });
-  return res.data;
+  return offlineWrite("post", `/persons/${personId}/issue`, { band_id: bandId });
 };
 
 // ---- Training groups ----------------------------------------------------------
