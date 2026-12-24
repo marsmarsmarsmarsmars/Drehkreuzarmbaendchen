@@ -124,6 +124,7 @@ Der Helper pullt die neuesten Änderungen, installiert neue Python‑Abhängigke
 
 * Das Update‑Skript unterstützt das Flag `--repair` (bzw. `--force`): selbst bei identischem Repository‑Stand werden dann ein vollständiger Reset und eine Neuinstallation des Frontends erzwungen – ideal zur Wiederherstellung einer beschädigten oder unvollständigen Installation.
 * Bei einem regulären Update prüft das Skript zusätzlich, ob `client/dist/index.html` fehlt, und führt dann ebenfalls einen Reset des Frontends aus.
+* **Backup & Rollback (Runde 7, Punkt 47):** Vor jedem Update sichert das Skript die Datenbank per `VACUUM INTO` nach `backend/export/backups/pre-update-<Zeitstempel>.sqlite3` (die fünf neuesten solcher Backups bleiben erhalten) und bewahrt das bisherige Frontend-Build auf. Nach dem Update prüft ein Smoke‑Check, ob `/healthz` innerhalb von 60 Sekunden `db: ok` meldet; schlägt der Check fehl (oder `pip install`/Schema‑Update/Service‑Start), rollt das Skript automatisch auf den Commit vor dem Update zurück, stellt das alte Frontend wieder her und startet den Service.
 
 ## Weiterführende Dokumentation
 
