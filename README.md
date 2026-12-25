@@ -13,7 +13,7 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 * Reservieren und Reservierung aufheben von Bändern
 * Verlust melden für ausgegebene Bänder, „Wieder auffinden“ stellt den vorherigen Zustand wieder her
 * Tauschen: zwei Bändchen derselben Person können getauscht werden (Ziel‑Band muss verfügbar sein)
-* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
+* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail, Telefon mit Auto‑Konvertierung ins internationale Format) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
 * Trainingsgruppen voll funktional (anlegen, Mitglieder pflegen, umbenennen, löschen)
 * Historie je Band und je Person
 * Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung, zusätzlich manueller Export
@@ -242,11 +242,13 @@ Personen‑Stammdaten (Menü: **Personen → anlegen**):
 | **Personen-ID-VMS** | Externe ID (einzigartig; dient beim Import als Update‑Schlüssel). |
 | **User-Account-ID** | ID des User‑Accounts (z. B. DLRG‑Account). |
 | **Username** | Benutzername des Accounts. |
-| **Email** | E‑Mail‑Adresse. |
+| **Email** | E‑Mail‑Adresse (wird validiert; ungültige Adressen lehnt das Backend mit 400 ab). |
+| **Telefon** | Optional. Wird automatisch ins internationale Format (E.164) konvertiert, z. B. `0170 1234567` → `+491701234567`. |
 
 * **Liste** aller Personen mit Übersicht über die zugeordneten Bänder.
 * **Band zuordnen** – verfügbares Band direkt von der Personenseite aus ausgeben.
 * **Historie** – chronologische Ansicht aller Aktionen einer Person.
+* **Entwürfe:** Formulareingaben (Person anlegen/bearbeiten, Gruppenname) überleben einen Maskenwechsel oder Reload (flüchtig, `sessionStorage`) und werden nach erfolgreichem Speichern geleert.
 * Nicht‑Admin‑Benutzer sehen Personen nur; Schreibzugriff (anlegen, bearbeiten, importieren) ist Admins vorbehalten.
 
 ### Personen‑Import (Personen → importieren)
@@ -256,6 +258,7 @@ Der Import akzeptiert **CSV, XML, JSON und XLSX**; das Format wird automatisch a
 * Der Import meldet die Anzahl angelegter und aktualisierter Personen (nur Admin).
 * Der Wert `-` (auch `–`) wird in allen Formaten als *leer* gewertet; Datumsformate: `JJJJ-MM-TT` oder `TT.MM.JJJJ`.
 * Pflichtfeld: `Nachname` (oder `Name`). Fehlt es komplett, wird mit Fehler abgebrochen.
+* **E‑Mail‑Validierung:** Zeilen mit ungültiger E‑Mail‑Adresse werden abgelehnt (Fehlermeldung nennt die betroffene Zeile). **Telefon** wird beim Import automatisch ins internationale Format (E.164) konvertiert; Spaltennamen wie `Telefon`, `Handy` oder `Mobil` werden zugeordnet.
 * **Vorschau (Dry‑Run):** Der Button „Vorschau" prüft die Datei (`POST /api/persons/import?dry_run=1`), ohne etwas zu speichern, und zeigt Gesamt/gültig/ungültig-Zeilen sowie eine Beispielvorschau der ersten 20 gültigen Zeilen.
 
 #### XLSX

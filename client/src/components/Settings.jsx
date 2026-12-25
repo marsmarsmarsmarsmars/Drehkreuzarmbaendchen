@@ -209,6 +209,9 @@ export default function Settings() {
   const [clearedSecrets, setClearedSecrets] = useState({});
   const [settingsError, setSettingsError] = useState("");
   const [settingsMessage, setSettingsMessage] = useState("");
+  // Formulareingaben erst nach abgeschlossenem Load sperren/freigeben:
+  // sonst überschreibt ein spätes loadSettings()-Ergebnis Klicks des Users.
+  const settingsLoading = settings === null;
 
   const load = async () => {
     try {
@@ -665,6 +668,7 @@ export default function Settings() {
                   type="button"
                   id={`oidc-preset-${preset.issuer.replace(/[^a-z0-9]+/gi, "-")}`}
                   className="bg-moon-600 hover:bg-moon-500 text-white text-sm py-1 px-2 rounded"
+                  disabled={settingsLoading}
                   onClick={() => setSettingValue("oidc.issuer", preset.issuer)}
                 >
                   {preset.label}
@@ -681,6 +685,7 @@ export default function Settings() {
                     type="checkbox"
                     checked={!!formValues[field.key]}
                     onChange={(e) => setSettingValue(field.key, e.target.checked)}
+                    disabled={settingsLoading}
                     className="w-4 h-4"
                   />
                   <span>{field.label}</span>
@@ -693,6 +698,7 @@ export default function Settings() {
                     type={field.type}
                     value={formValues[field.key] ?? ""}
                     onChange={(e) => setSettingValue(field.key, e.target.value)}
+                    disabled={settingsLoading}
                     className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
                   />
                   {field.secret && settings?.[field.key] === "***" && (
@@ -708,6 +714,7 @@ export default function Settings() {
                           onChange={(e) =>
                             setClearedSecrets((c) => ({ ...c, [field.key]: e.target.checked }))
                           }
+                          disabled={settingsLoading}
                           className="w-4 h-4"
                         />
                         <span className="text-sm">{i18n["settings.groups.secretClear"]}</span>
@@ -725,6 +732,7 @@ export default function Settings() {
             <button
               id="settings-save-button"
               type="submit"
+              disabled={settingsLoading}
               className="bg-moon-600 hover:bg-moon-500 text-white py-1 px-3 rounded"
             >
               {i18n["settings.groups.save"]}

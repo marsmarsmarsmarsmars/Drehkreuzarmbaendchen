@@ -9,6 +9,7 @@ import {
   updatePerson,
 } from "../services/api.ts";
 import { formatDateTime } from "./BandHistoryModal.jsx";
+import { useSessionDraft, readSessionDraft } from "../hooks/useSessionDraft.js";
 import i18n from "../i18n/de.json";
 
 const ACTION_KEYS = {
@@ -31,6 +32,7 @@ const FIELDS = [
   { key: "user_account_id", label: i18n["people.field.userAccountId"], type: "text" },
   { key: "username", label: i18n["people.field.username"], type: "text" },
   { key: "email", label: i18n["people.email"], type: "email" },
+  { key: "phone", label: i18n["people.field.phone"], type: "tel" },
 ];
 
 function PersonHistory({ personId, onClose }) {
@@ -92,8 +94,11 @@ function PersonHistory({ personId, onClose }) {
 export default function PersonEdit() {
   const { personId } = useParams();
   const navigate = useNavigate();
+  const pid = Number(personId);
+  // Flüchtiger Entwurf: Eingaben überleben Maskenwechsel/Reload; nach
+  // erfolgreichem Speichern wird der Entwurf verworfen.
+  const [fields, setFields, clearDraft] = useSessionDraft(`person-edit-${pid}`, null);
   const [person, setPerson] = useState(null);
-  const [fields, setFields] = useState(null);
   const [bands, setBands] = useState([]);
   const [availableBands, setAvailableBands] = useState([]);
   const [bandId, setBandId] = useState("");
@@ -102,8 +107,6 @@ export default function PersonEdit() {
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-
-  const pid = Number(personId);
 
   const loadBands = useCallback(async () => {
     try {
@@ -120,7 +123,7 @@ export default function PersonEdit() {
     getPerson(pid)
       .then((p) => {
         setPerson(p);
-        setFields({
+        const loaded = {
           uid: p.uid || "",
           given_name: p.given_name || "",
           surname: p.surname || "",
@@ -129,7 +132,12 @@ export default function PersonEdit() {
           user_account_id: p.user_account_id || "",
           username: p.username || "",
           email: p.email || "",
-        });
+          phone: p.phone || "",
+        };
+        // Unsicher gespeicherter Entwurf (falls vorhanden) schlägt die
+        // Serverdaten – der Nutzer verliert seine Eingabe nicht.
+        const draft = readSessionDraft(`person-edit-${pid}`);
+        setFields(draft && typeof draft === "object" ? { ...loaded, ...draft } : loaded);
       })
       .catch((e) =>
         setError(e.response?.data?.detail || i18n["person.loadError"])
@@ -154,6 +162,7 @@ export default function PersonEdit() {
       // Datum: leer → null (PATCH: Feld bleibt unverändert/leer; "" wäre 422)
       payload.birthdate = fields.birthdate || null;
       await updatePerson(pid, payload);
+      clearDraft();
       setInfo(i18n["people.saved"]);
       loadBands();
     } catch (err) {

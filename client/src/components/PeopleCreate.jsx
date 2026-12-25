@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { createPerson } from "../services/api.ts";
+import { useSessionDraft } from "../hooks/useSessionDraft.js";
 import i18n from "../i18n/de.json";
 
 const EMPTY = {
@@ -12,6 +13,7 @@ const EMPTY = {
   user_account_id: "",
   username: "",
   email: "",
+  phone: "",
 };
 
 const FIELDS = [
@@ -23,11 +25,13 @@ const FIELDS = [
   { key: "user_account_id", label: i18n["people.field.userAccountId"], type: "text" },
   { key: "username", label: i18n["people.field.username"], type: "text" },
   { key: "email", label: i18n["people.email"], type: "email" },
+  { key: "phone", label: i18n["people.field.phone"], type: "tel" },
 ];
 
 export default function PeopleCreate() {
   const navigate = useNavigate();
-  const [fields, setFields] = useState(EMPTY);
+  // Flüchtiger Entwurf: Eingaben überleben einen Maskenwechsel/Reload.
+  const [fields, setFields, clearDraft] = useSessionDraft("people-create", EMPTY);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -47,6 +51,7 @@ export default function PeopleCreate() {
       // Datum: leer → null (sonst 422 beim Backend)
       payload.birthdate = fields.birthdate || null;
       await createPerson(payload);
+      clearDraft();
       navigate("/people", {
         state: { message: i18n["people.created"].replace("{name}", fields.surname.trim()) },
       });

@@ -4,7 +4,7 @@
 
 **Drehkreuz‑Armbändchen** verwaltet die Ausgabe (`ISSUE`) und Rückgabe (`RETURN`) von Armbändern mit Chip‑Nummer für ein Drehkreuz‑System. Plattformunabhängig (Windows/Linux, PWA für Android, später Raspberry Pi).
 
-- **Backend:** `backend/` – Python 3.11+ mit **FastAPI**, ORM‑Ebene über SQLAlchemy, Datenbank **SQLite** (async via `aiosqlite`), JWT‑Login, APScheduler‑Export (JSON + CSV, 30 min nach letzter Änderung).
+- **Backend:** `backend/` – Python 3.11+ mit **FastAPI**, ORM‑Ebene über SQLAlchemy (synchron, `sqlite:///…`, `check_same_thread=False`), Datenbank **SQLite**, JWT‑Login, APScheduler‑Export (JSON + CSV, 30 min nach letzter Änderung).
 - **Frontend:** `client/` – React‑SPA mit **Vite**, Tailwind, `axios`; kommuniziert nur über das Vite‑Proxy (`/api` → `http://127.0.0.1:8000`).
 - **Betrieb:** `service/` – Systemd‑Units + Update‑Skripte für Raspberry‑Pi‑Deployment (ARMv6), nicht für lokale Entwicklung relevant.
 
@@ -66,7 +66,7 @@ npx playwright test --project=chromium   # headless, Config: playwright.config.t
 3. **Auth:** JWT bleibt das einzige Auth‑Mittel (`auth.py`). Neue geschützte Endpoints müssen den bestehenden Authorization‑Muster aus `main.py` verwenden.
 4. **Nicht anfassen:** `backend/export/` (wird zur Laufzeit vom Scheduler befüllt), SQLite‑Dateien (`*.sqlite3`), `node_modules/`, `.venv/`, `client/dist/` (Build‑Output).
 5. **Kein Breaking Change ohne Nachfrage:** Änderungen an API‑Pfad‑Signaturen, JWT‑Struktur oder Datenbankschema erfordern zuerst eine Rückfrage (Migrationen/Backups).
-6. **SQLite‑Async:** Datenbankzugriffe nur über die bestehende async‑Schicht (`crud.py`) mit `aiosqlite` – keine neuen synchronen DB‑Pfade.
+6. **SQLite‑Zugriff:** Datenbankzugriffe nur über die bestehende CRUD‑Schicht (`crud.py`) mit SQLAlchemy‑`Session` (synchron; FastAPI‑Endpoints laufen im Threadpool) – keine neuen direkten DB‑Zugriffe in Routen.
 7. **Deployment-Kompatibilität:** Code muss weiter auf Raspberry Pi (ARMv6, Raspberry OS Lite) laufen – keine nativen Pakete mit exotischen Build‑Abhängigkeiten, keine x86‑spezifischen Annahmen.
 
 ## Arbeitsfluss (Agent)

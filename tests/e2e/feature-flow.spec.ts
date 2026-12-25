@@ -157,6 +157,7 @@ test.describe('Feature-Flow: Reservierung, Verlust, Tausch, Personen, Import, Gr
   });
 
   test('4. Reservieren und Reservierung aufheben', async ({ page, request }) => {
+    test.slow(); // Volllast: Dialog-Interaktion + API-Checks können >30s brauchen
     const token = await ensureLoggedIn(page);
     const headers = { Authorization: `Bearer ${token}` };
 

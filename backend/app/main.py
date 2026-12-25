@@ -117,6 +117,8 @@ def _apply_migration() -> None:
                 ("gender", "VARCHAR"),
                 ("user_account_id", "VARCHAR"),
                 ("username", "VARCHAR"),
+                ("email", "VARCHAR"),
+                ("phone", "VARCHAR"),
             ):
                 if col not in cols:
                     conn.execute(text(f"ALTER TABLE persons ADD COLUMN {col} {decl}"))
@@ -1135,6 +1137,7 @@ EXPORT_CSV_HEADER = [
     "person_name",
     "person_birthdate",
     "person_gender",
+    "person_phone",
     "issued_date",
     "returned_date",
 ]
@@ -1167,6 +1170,7 @@ def export_endpoint(request: Request, format: str = "json", db: Session = Depend
                 f"{person};"
                 f"{row['person_birthdate']};"
                 f"{row['person_gender']};"
+                f"{row.get('person_phone', '')};"
                 f"{row['issued_date']};"
                 f"{row['returned_date']}"
             )
@@ -1751,6 +1755,7 @@ def create_person_endpoint(person: PersonCreate, request: Request, db: Session =
         user_account_id=person.user_account_id,
         username=person.username,
         email=person.email,
+        phone=person.phone,
     )
     _audit(db, "person.create", current_user, entity="person", entity_id=created.id, detail={"name": created.full_name}, request=request)
     # Runde 3 (Punkte 1/2/21): Ereignis-Hook „person_created“
@@ -1773,6 +1778,7 @@ def update_person_endpoint(person_id: int, person: PersonUpdate, request: Reques
         user_account_id=person.user_account_id,
         username=person.username,
         email=person.email,
+        phone=person.phone,
     )
     _audit(db, "person.update", current_user, entity="person", entity_id=updated.id, detail={"name": updated.full_name}, request=request)
     return updated
@@ -1928,6 +1934,13 @@ CSV_COLUMN_MAP = {
     "dlrg-account": "username",
     "email": "email",
     "e-mail": "email",
+    "telefon": "phone",
+    "phone": "phone",
+    "handy": "phone",
+    "handynummer": "phone",
+    "mobil": "phone",
+    "mobile": "phone",
+    "telephone": "phone",
 }
 
 
@@ -2091,6 +2104,15 @@ def _import_preview(header_map: dict, rows: list) -> dict:
             if len(invalid) >= 200:
                 break
             continue
+        email_col = _first_col(header_map, "email")
+        email_value = (row.get(email_col) or "").strip() if email_col else ""
+        if email_value in ("-", "–"):
+            email_value = ""
+        if email_value and not crud.is_valid_email(email_value):
+            invalid.append({"zeile": index, "feld": "E-Mail", "fehler": "Ungültige E-Mail-Adresse"})
+            if len(invalid) >= 200:
+                break
+            continue
         valid += 1
         if len(preview) < 20:
             preview.append({
@@ -2185,7 +2207,7 @@ def import_persons(
         legacy_name = "name" in lower_names and "nachname" not in lower_names
         created = 0
         updated = 0
-        for row in rows:
+        for row_index, row in enumerate(rows, start=2):  # Zeile 1 = Kopfzeile
             fields = {}
             for col, field in header_map.items():
                 value = (row.get(col) or "").strip()
@@ -2210,34 +2232,44 @@ def import_persons(
             if fields.get("birthdate"):
                 fields["birthdate"] = _parse_german_date(fields["birthdate"]) or None
             uid = fields.get("uid")
-            if uid:
-                existing = crud.get_person_by_uid(db, uid)
-                if existing:
-                    crud.update_person(
-                        db,
-                        existing.id,
-                        surname=fields.get("surname"),
-                        given_name=fields.get("given_name"),
-                        birthdate=fields.get("birthdate"),
-                        gender=fields.get("gender"),
-                        user_account_id=fields.get("user_account_id"),
-                        username=fields.get("username"),
-                        email=fields.get("email"),
-                    )
-                    updated += 1
-                    continue
-            crud.create_person(
-                db,
-                surname=fields.get("surname") or "",
-                given_name=fields.get("given_name"),
-                uid=uid,
-                birthdate=fields.get("birthdate"),
-                gender=fields.get("gender"),
-                user_account_id=fields.get("user_account_id"),
-                username=fields.get("username"),
-                email=fields.get("email"),
-            )
-            created += 1
+            try:
+                if uid:
+                    existing = crud.get_person_by_uid(db, uid)
+                    if existing:
+                        crud.update_person(
+                            db,
+                            existing.id,
+                            surname=fields.get("surname"),
+                            given_name=fields.get("given_name"),
+                            birthdate=fields.get("birthdate"),
+                            gender=fields.get("gender"),
+                            user_account_id=fields.get("user_account_id"),
+                            username=fields.get("username"),
+                            email=fields.get("email"),
+                            phone=fields.get("phone"),
+                        )
+                        updated += 1
+                        continue
+                crud.create_person(
+                    db,
+                    surname=fields.get("surname") or "",
+                    given_name=fields.get("given_name"),
+                    uid=uid,
+                    birthdate=fields.get("birthdate"),
+                    gender=fields.get("gender"),
+                    user_account_id=fields.get("user_account_id"),
+                    username=fields.get("username"),
+                    email=fields.get("email"),
+                    phone=fields.get("phone"),
+                )
+                created += 1
+            except HTTPException as e:
+                # Zeilenbezug ergänzen (z. B. „Zeile 5: Ungültige
+                # E-Mail-Adresse“), damit die fehlerhafte Zeile gefunden wird.
+                raise HTTPException(
+                    status_code=e.status_code,
+                    detail=f"Zeile {row_index}: {e.detail}",
+                )
         _audit(db, "person.import", current_user, entity="person", detail={"created": created, "updated": updated, "file": file.filename}, request=request)
         return {"detail": f"{created} Personen angelegt, {updated} aktualisiert"}
     except HTTPException:
