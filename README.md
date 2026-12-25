@@ -13,7 +13,7 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 * Reservieren und Reservierung aufheben von Bändern
 * Verlust melden für ausgegebene Bänder, „Wieder auffinden“ stellt den vorherigen Zustand wieder her
 * Tauschen: zwei Bändchen derselben Person können getauscht werden (Ziel‑Band muss verfügbar sein)
-* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail, Telefon mit Auto‑Konvertierung ins internationale Format) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
+* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail, Telefon mit Auto‑Konvertierung ins internationale Format und Plausibilitätsprüfung) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
 * Trainingsgruppen voll funktional (anlegen, Mitglieder pflegen, umbenennen, löschen)
 * Historie je Band und je Person
 * Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung, zusätzlich manueller Export
@@ -32,6 +32,7 @@ Drehkreuz‑Armbändchen/
 │   │   ├─ main.py
 │   │   ├─ models.py
 │   │   ├─ crud.py
+│   │   ├─ phonedata.py           # Deutsche Vorwahlen: Prüfregeln für Telefonnummern
 │   │   ├─ auth.py
 │   │   ├─ scheduler.py
 │   │   └─ i18n.py
@@ -243,7 +244,7 @@ Personen‑Stammdaten (Menü: **Personen → anlegen**):
 | **User-Account-ID** | ID des User‑Accounts (z. B. DLRG‑Account). |
 | **Username** | Benutzername des Accounts. |
 | **Email** | E‑Mail‑Adresse (wird validiert; ungültige Adressen lehnt das Backend mit 400 ab). |
-| **Telefon** | Optional. Wird automatisch ins internationale Format (E.164) konvertiert, z. B. `0170 1234567` → `+491701234567`. |
+| **Telefon** | Optional. Wird automatisch ins internationale Format (E.164) konvertiert und geprüft: `0170 1234567` → `+491701234567`, `(02173) 77918` → `+49217377918`, `0049 …` → `+49…`. Deutsche Nummern werden gegen Mindestlänge und Mobilfunk‑Vorwahlbereiche (015x/016x/017x) geprüft (siehe `backend/app/phonedata.py`); ungültige Nummern lehnt das Backend mit 400 ab. |
 
 * **Liste** aller Personen mit Übersicht über die zugeordneten Bänder.
 * **Band zuordnen** – verfügbares Band direkt von der Personenseite aus ausgeben.

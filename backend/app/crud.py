@@ -14,7 +14,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from . import models, auth
+from . import models, auth, phonedata
 
 BAND_AVAILABLE = "verfügbar"
 BAND_RESERVED = "reserviert"
@@ -59,36 +59,89 @@ def validate_email(value: Optional[str]) -> Optional[str]:
     return value or None
 
 
+def _validate_german_national(national: str) -> None:
+    """Deutsche Nationalnummer prüfen (ohne +49, ohne führende „0“).
+
+    Regeln (siehe ``phonedata``-Modul): Mindestlänge für alle deutschen
+    Nummern; führende „1“ muss zu einer Mobilfunk-Familie (015x/016x/
+    017x) gehören. Ortsnetzbereiche (führende Ziffer 2–9) werden
+    strukturell akzeptiert – eine unvollständige Vorwahl-Liste soll
+    keine echte Nummer abweisen.
+
+    Raises:
+        HTTPException: 400 bei zu kurzer Nummer oder unbekanntem
+            Mobilfunk-Vorwahlbereich.
+    """
+    if len(national) < phonedata.PHONE_MIN_NATIONAL_LEN:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Ungültige Telefonnummer: Nummer zu kurz "
+                f"(deutsche Rufnummern haben mindestens "
+                f"{phonedata.PHONE_MIN_NATIONAL_LEN} Ziffern)"
+            ),
+        )
+    if national.startswith("1") and not national.startswith(
+        phonedata.DE_MOBILE_PREFIXES
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Ungültige Telefonnummer: Vorwahlbereich unbekannt "
+                "(gültige Mobilfunk-Bereiche: 015x, 016x, 017x)"
+            ),
+        )
+
+
 def normalize_phone(value: Optional[str]) -> Optional[str]:
-    """Telefonnummer „wenn möglich“ ins internationale Format bringen.
+    """Telefonnummer ins internationale Format (E.164) bringen und prüfen.
 
     Regeln (bewusst ohne externe Bibliothek, damit der Raspberry Pi
     (ARMv6) keine neuen Build-Abhängigkeiten braucht):
 
     - Leerer Wert → ``None``.
-    - Beginnt mit ``+`` → nur die Ziffern danach behalten (E.164).
+    - Zuerst werden **alle** Nichtziffern entfernt (Leerzeichen,
+      Schrägstrich, Klammern, Bindestrich, Punkt). Die deutsche
+      Erkennung arbeitet danach auf den reinen Ziffern, dadurch
+      verhält sich ``(02173) 77918`` exakt wie ``02173 77918``.
+    - Beginnt mit ``+`` → nur die Ziffern behalten (E.164). ``+49…``
+      wird als deutsche Nummer geprüft (Mindestlänge, Mobilfunk-
+      familien; siehe ``_validate_german_national``).
     - Beginnt mit ``00`` → internationales Vorwahl-Null-Null-Präfix,
-      z. B. ``0049 170 123456`` → ``+49170123456``.
-    - Beginnt mit ``0`` → deutsche Nationalnummer, Leading-Null
-      gestrichen: ``0170 123456`` → ``+49170123456``.
-    - Sonstige reinen Ziffernfolgen ohne Länderkennung werden nur von
+      z. B. ``0049 170 123456`` → ``+49170123456``; ``0049…`` wird
+      geprüft.
+    - Beginnt mit ``0`` → deutsche Nationalnummer, führende Null
+      gestrichen und Länderkennung ergänzt: ``02173 77918`` →
+      ``+49217377918``. Wird geprüft (Mindestlänge, Mobilfunk-
+      familien).
+    - Sonstige Ziffernfolgen ohne Länderkennung werden von
       Trennzeichen bereinigt und unverändert übernommen – ohne
       Länderangabe lässt sich die Ländervorwahl nicht sicher erraten.
+
+    Raises:
+        HTTPException: 400, wenn eine deutsche Nummer ungültig ist.
     """
     value = (value or "").strip()
     if not value:
         return None
-    if value.startswith("00"):
-        digits = re.sub(r"\D", "", value[2:])
-        return ("+" + digits) if digits else None
-    if value.startswith("+"):
-        digits = re.sub(r"\D", "", value)
-        return ("+" + digits) if digits else None
-    if value.startswith("0"):
-        digits = re.sub(r"\D", "", value)
-        return ("+49" + digits[1:]) if digits else None
+    had_plus = value.startswith("+")
     digits = re.sub(r"\D", "", value)
-    return digits or None
+    if not digits:
+        return None
+    if had_plus:
+        if digits.startswith("49"):
+            _validate_german_national(digits[2:])
+        return "+" + digits
+    if digits.startswith("00"):
+        intl = digits[2:]
+        if intl.startswith("49"):
+            _validate_german_national(intl[2:])
+        return ("+" + intl) if intl else None
+    if digits.startswith("0"):
+        national = digits[1:]
+        _validate_german_national(national)
+        return ("+49" + national) if national else None
+    return digits
 
 
 # ---------------------------------------------------------------------------
