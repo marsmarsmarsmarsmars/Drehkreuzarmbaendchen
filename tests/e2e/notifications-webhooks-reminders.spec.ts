@@ -606,6 +606,7 @@ test.describe('Runde 3: Benachrichtigungen & Kommunikation', () => {
   });
 
   test('7. UI: Einstellungen – Ereignisse, Webhooks, Vorlagen', async ({ page, request }) => {
+    test.slow(); // UI-Tab-Wechsel + expect.poll-Loops können >30s brauchen
     const token = await apiLogin(request);
     await putSettings(request, token, { 'security.totp_admin_required': null });
 

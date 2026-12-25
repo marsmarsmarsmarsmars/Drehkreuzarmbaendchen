@@ -5,6 +5,7 @@ All functions receive a SQLAlchemy ``Session`` object.  They raise
 """
 
 import json
+import re
 import time
 from datetime import date, datetime
 from typing import List, Optional
@@ -19,6 +20,75 @@ BAND_AVAILABLE = "verfügbar"
 BAND_RESERVED = "reserviert"
 BAND_ISSUED = "ausgegeben"
 BAND_LOST = "verlust"
+
+
+# ---------------------------------------------------------------------------
+# Kontaktprüfung/-normalisierung (E-Mail, Telefon)
+# ---------------------------------------------------------------------------
+
+# Grundmuster für E-Mail-Adressen: lokaler Teil @ Domain mit mindestens
+# einem Punkt. Bewusst grob (RFC-5322-Vollständigkeit wäre ein Rabbit
+# Hole); Ziel ist das Auffangen von Tippfehlern wie „max@mustermann“
+# oder „max mustermann@…“, nicht die RFC-Erfüllung.
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def is_valid_email(value: Optional[str]) -> bool:
+    """Prüft, ob ``value`` eine (grobe) gültige E-Mail-Adresse ist.
+
+    Leere Werte (``None``/``""``) gelten als gültig – das Feld ist optional.
+    """
+    value = (value or "").strip()
+    if not value:
+        return True
+    return bool(_EMAIL_RE.match(value))
+
+
+def validate_email(value: Optional[str]) -> Optional[str]:
+    """E-Mail-Adresse prüfen; bei ungültigem Wert HTTP 400 (deutsch).
+
+    Gibt die bereinigte Adresse (oder ``None``) zurück, damit Aufrufer
+    das Ergebnis direkt übernehmen können.
+    """
+    value = (value or "").strip()
+    if value and not _EMAIL_RE.match(value):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ungültige E-Mail-Adresse",
+        )
+    return value or None
+
+
+def normalize_phone(value: Optional[str]) -> Optional[str]:
+    """Telefonnummer „wenn möglich“ ins internationale Format bringen.
+
+    Regeln (bewusst ohne externe Bibliothek, damit der Raspberry Pi
+    (ARMv6) keine neuen Build-Abhängigkeiten braucht):
+
+    - Leerer Wert → ``None``.
+    - Beginnt mit ``+`` → nur die Ziffern danach behalten (E.164).
+    - Beginnt mit ``00`` → internationales Vorwahl-Null-Null-Präfix,
+      z. B. ``0049 170 123456`` → ``+49170123456``.
+    - Beginnt mit ``0`` → deutsche Nationalnummer, Leading-Null
+      gestrichen: ``0170 123456`` → ``+49170123456``.
+    - Sonstige reinen Ziffernfolgen ohne Länderkennung werden nur von
+      Trennzeichen bereinigt und unverändert übernommen – ohne
+      Länderangabe lässt sich die Ländervorwahl nicht sicher erraten.
+    """
+    value = (value or "").strip()
+    if not value:
+        return None
+    if value.startswith("00"):
+        digits = re.sub(r"\D", "", value[2:])
+        return ("+" + digits) if digits else None
+    if value.startswith("+"):
+        digits = re.sub(r"\D", "", value)
+        return ("+" + digits) if digits else None
+    if value.startswith("0"):
+        digits = re.sub(r"\D", "", value)
+        return ("+49" + digits[1:]) if digits else None
+    digits = re.sub(r"\D", "", value)
+    return digits or None
 
 
 # ---------------------------------------------------------------------------
@@ -598,16 +668,20 @@ def create_person(
     user_account_id: Optional[str] = None,
     username: Optional[str] = None,
     email: Optional[str] = None,
+    phone: Optional[str] = None,
 ) -> models.Person:
     person = models.Person(
         surname=surname,
         given_name=given_name,
-        uid=uid,
+        # Leerer String als UID -> NULL: SQLite zählt '' bei UNIQUE-Indizes als
+        # Wert, sonst würde die zweite Person ohne UID mit 500 abgewiesen.
+        uid=uid or None,
         birthdate=birthdate,
         gender=gender,
         user_account_id=user_account_id,
         username=username,
-        email=email,
+        email=validate_email(email),
+        phone=normalize_phone(phone),
     )
     db.add(person)
     db.commit()
@@ -625,6 +699,7 @@ def upsert_person(
     user_account_id: Optional[str] = None,
     username: Optional[str] = None,
     email: Optional[str] = None,
+    phone: Optional[str] = None,
 ) -> "tuple[models.Person, bool]":
     """Create a person, or update the existing one when ``uid`` matches."""
     existing = None
@@ -644,7 +719,9 @@ def upsert_person(
         if username is not None:
             person.username = username
         if email is not None:
-            person.email = email
+            person.email = validate_email(email)
+        if phone is not None:
+            person.phone = normalize_phone(phone)
         db.commit()
         db.refresh(person)
         return person, False
@@ -658,6 +735,7 @@ def upsert_person(
         user_account_id=user_account_id,
         username=username,
         email=email,
+        phone=phone,
     )
     return person, True
 
@@ -706,6 +784,7 @@ def update_person(
     user_account_id: Optional[str] = None,
     username: Optional[str] = None,
     email: Optional[str] = None,
+    phone: Optional[str] = None,
 ) -> models.Person:
     person = get_person(db, person_id)
     if surname is not None:
@@ -713,7 +792,8 @@ def update_person(
     if given_name is not None:
         person.given_name = given_name
     if uid is not None:
-        person.uid = uid
+        # s. create_person: '' -> NULL (UNIQUE-Index zählt leeren String als Wert)
+        person.uid = uid or None
     if birthdate is not None:
         person.birthdate = birthdate
     if gender is not None:
@@ -723,7 +803,9 @@ def update_person(
     if username is not None:
         person.username = username
     if email is not None:
-        person.email = email
+        person.email = validate_email(email)
+    if phone is not None:
+        person.phone = normalize_phone(phone)
     db.commit()
     db.refresh(person)
     return person
@@ -887,6 +969,7 @@ def generate_export_data(db: Session) -> List[dict]:
                 "person_name": (person.full_name if person else ""),
                 "person_birthdate": person.birthdate.isoformat() if (person and person.birthdate) else "",
                 "person_gender": person.gender if (person and person.gender) else "",
+                "person_phone": person.phone if (person and person.phone) else "",
                 "issued_date": band.issued_date.isoformat(sep=" ", timespec="seconds") if band.issued_date else "",
                 "returned_date": band.returned_date.isoformat(sep=" ", timespec="seconds") if band.returned_date else "",
             }
@@ -1191,10 +1274,11 @@ def set_reminder_sent(db: Session, issue_id: int) -> None:
 def search_all(db: Session, q: str, limit: int = 10) -> dict:
     """Teiltreffer-basierte globale Suche (Punkt 34), gruppiert nach Typ.
 
-    Durchsucht Personen (Name, Vorname, E-Mail), Bändchen (Nummer,
-    Nummernkreis-Name) und Ereignisse (Person + Bändchen-Nummer).  ``limit``
-    gilt je Gruppe.  Wie groß die Datenbasis auch ist – ``LIKE``/``ILIKE``
-    ist auf dieser Größenordnung problemlos index-freundlich genug.
+    Durchsucht Personen (Name, Vorname, E-Mail, Telefon), Bändchen
+    (Nummer, Nummernkreis-Name) und Ereignisse (Person + Bändchen-Nummer).
+    ``limit`` gilt je Gruppe.  Wie groß die Datenbasis auch ist –
+    ``LIKE``/``ILIKE`` ist auf dieser Größenordnung problemlos
+    index-freundlich genug.
     """
     q = (q or "").strip()
     like = f"%{q}%"
@@ -1206,6 +1290,7 @@ def search_all(db: Session, q: str, limit: int = 10) -> dict:
                 models.Person.surname.ilike(like),
                 models.Person.given_name.ilike(like),
                 models.Person.email.ilike(like),
+                models.Person.phone.ilike(like),
             )
         )
         .order_by(models.Person.surname, models.Person.given_name, models.Person.id)
@@ -1244,7 +1329,7 @@ def search_all(db: Session, q: str, limit: int = 10) -> dict:
     return {
         "q": q,
         "persons": [
-            {"id": p.id, "name": p.full_name, "email": p.email}
+            {"id": p.id, "name": p.full_name, "email": p.email, "phone": p.phone}
             for p in person_rows
         ],
         "bands": [

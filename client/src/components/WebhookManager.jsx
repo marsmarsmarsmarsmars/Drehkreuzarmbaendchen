@@ -93,6 +93,7 @@ export default function WebhookManager({ settings, onSaved }) {
           type="checkbox"
           checked={enabled}
           onChange={(e) => setEnabled(e.target.checked)}
+          disabled={!settings}
           className="w-4 h-4"
         />
         <span>{i18n["settings.groups.webhooks.enabled"]}</span>
@@ -111,6 +112,7 @@ export default function WebhookManager({ settings, onSaved }) {
                 type="text"
                 value={entry.name}
                 onChange={(e) => updateEntry(index, { name: e.target.value })}
+                disabled={!settings}
                 className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
               />
             </label>
@@ -121,6 +123,7 @@ export default function WebhookManager({ settings, onSaved }) {
                 type="text"
                 value={entry.url}
                 onChange={(e) => updateEntry(index, { url: e.target.value })}
+                disabled={!settings}
                 className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
               />
             </label>
@@ -131,6 +134,7 @@ export default function WebhookManager({ settings, onSaved }) {
                 type="text"
                 value={entry.events}
                 onChange={(e) => updateEntry(index, { events: e.target.value })}
+                disabled={!settings}
                 className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
               />
             </label>
@@ -141,6 +145,7 @@ export default function WebhookManager({ settings, onSaved }) {
                 type="password"
                 value={entry.secretSet && !entry.secret ? "" : entry.secret}
                 onChange={(e) => updateEntry(index, { secret: e.target.value })}
+                disabled={!settings}
                 className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
               />
               {entry.secretSet && (
@@ -164,7 +169,7 @@ export default function WebhookManager({ settings, onSaved }) {
         <button type="button" onClick={addEntry} className="bg-moon-700 hover:bg-moon-600 text-white py-1 px-3 rounded">
           {i18n["settings.groups.webhooks.add"]}
         </button>
-        <button id="settings-save-button" type="submit" className="bg-moon-600 hover:bg-moon-500 text-white py-1 px-3 rounded">
+        <button id="settings-save-button" type="submit" disabled={!settings} className="bg-moon-600 hover:bg-moon-500 text-white py-1 px-3 rounded">
           {i18n["settings.groups.save"]}
         </button>
         <button

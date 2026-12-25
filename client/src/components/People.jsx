@@ -43,6 +43,7 @@ export default function People() {
                 <th className="p-2 text-left">{i18n["people.column.gender"]}</th>
                 <th className="p-2 text-left">{i18n["people.column.username"]}</th>
                 <th className="p-2 text-left">{i18n["people.column.email"]}</th>
+                <th className="p-2 text-left">{i18n["people.column.phone"]}</th>
                 <th className="p-2 text-left">{i18n["people.column.actions"]}</th>
               </tr>
             </thead>
@@ -57,6 +58,7 @@ export default function People() {
                   <td className="p-2">{p.gender || "–"}</td>
                   <td className="p-2">{p.username || "–"}</td>
                   <td className="p-2">{p.email || "–"}</td>
+                  <td className="p-2">{p.phone || "–"}</td>
                   <td className="p-2 whitespace-nowrap">
                     <Link
                       to={`/people/${p.id}/edit`}

@@ -131,6 +131,7 @@ class Person(Base):
     user_account_id = Column(String, nullable=True)                       # User-Account-ID
     username = Column(String, nullable=True)                              # Username
     email = Column(String, nullable=True)
+    phone = Column(String, nullable=True)                                   # Telefon (international normalisiert)
 
     bands = relationship("Band", back_populates="person")
 
@@ -448,6 +449,7 @@ class SearchPersonHit(BaseModel):
     id: int
     name: str
     email: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class SearchBandHit(BaseModel):
@@ -484,6 +486,7 @@ class PersonCreate(BaseModel):
     user_account_id: Optional[str] = None     # User-Account-ID
     username: Optional[str] = None            # Username
     email: Optional[str] = None
+    phone: Optional[str] = None               # Telefon (wird normalisiert)
 
 
 class PersonUpdate(BaseModel):
@@ -495,6 +498,7 @@ class PersonUpdate(BaseModel):
     user_account_id: Optional[str] = None
     username: Optional[str] = None
     email: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class PersonBandRead(BaseModel):
@@ -515,6 +519,7 @@ class PersonRead(BaseModel):
     user_account_id: Optional[str] = None
     username: Optional[str] = None
     email: Optional[str] = None
+    phone: Optional[str] = None
     full_name: str
     bands: List[PersonBandRead] = []
 

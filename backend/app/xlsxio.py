@@ -27,7 +27,7 @@ EXPORT_SHEETS = ["Personen", "Bändchen", "Ausgaben", "Nummernkreise", "Gruppen"
 def _sheet_rows(db: Session, name: str) -> List[list]:
     """Daten für ein Export-Blatt als ``[kopf, *zeilen]`` sammeln."""
     if name == "Personen":
-        header = ["Nachname", "Vorname", "Geburtsdatum", "Geschlecht", "UID", "Benutzername", "E-Mail"]
+        header = ["Nachname", "Vorname", "Geburtsdatum", "Geschlecht", "UID", "Benutzername", "E-Mail", "Telefon"]
         rows = []
         for p in db.query(models.Person).order_by(models.Person.surname, models.Person.id).all():
             rows.append([
@@ -38,6 +38,7 @@ def _sheet_rows(db: Session, name: str) -> List[list]:
                 p.uid or "",
                 p.username or "",
                 p.email or "",
+                p.phone or "",
             ])
         return [header] + rows
     if name == "Bändchen":

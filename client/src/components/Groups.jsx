@@ -9,6 +9,7 @@ import {
   updateGroup,
 } from "../services/api.ts";
 import ConfirmDialog from "./ConfirmDialog.jsx";
+import { useSessionDraft } from "../hooks/useSessionDraft.js";
 import i18n from "../i18n/de.json";
 import EmptyState from "./EmptyState.jsx";
 
@@ -19,7 +20,8 @@ export default function Groups() {
   const [info, setInfo] = useState("");
   const [errorByGroup, setErrorByGroup] = useState({});
 
-  const [newName, setNewName] = useState("");
+  // Flüchtiger Entwurf: der neue Gruppename überlebt einen Maskenwechsel.
+  const [newName, setNewName, clearDraft] = useSessionDraft("groups-new-name", "");
   const [renameValue, setRenameValue] = useState({});
   const [memberPersonId, setMemberPersonId] = useState({});
   const [toDelete, setToDelete] = useState(null);
@@ -59,6 +61,7 @@ export default function Groups() {
     try {
       await createGroup(newName.trim());
       setNewName("");
+      clearDraft();
       setInfo(i18n["groups.created"].replace("{name}", newName.trim()));
       load();
     } catch (err) {
