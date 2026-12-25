@@ -206,6 +206,56 @@ test.describe('Edge-Cases: Doppel-Ausgabe/-Rückgabe, E-Mail, Telefon, Entwürfe
     expect(JSON.stringify(search)).toContain('+491701234567');
   });
 
+  test('5b. Telefon: Festnetz mit Sonderzeichen, Mindestlänge, Mobilfunk-Familie', async ({ page, request }) => {
+    const token = await ensureLoggedIn(page);
+    const headers = { Authorization: `Bearer ${token}` };
+
+    // Festnetz mit Klammern/Sonderzeichen -> +49 ohne führende Null
+    const landline = await request.post(`${API}/persons`, {
+      headers,
+      data: { surname: `EckeTelFix1-${base}`, phone: '(02173) 77918' },
+    });
+    expect(landline.status()).toBe(200);
+    expect((await landline.json()).phone).toBe('+49217377918');
+
+    // Gleiches Festnetz mit 00-Präfix und Schrägstrich -> identisch normalisiert
+    const landline2 = await request.post(`${API}/persons`, {
+      headers,
+      data: { surname: `EckeTelFix2-${base}`, phone: '0049 2173/77918' },
+    });
+    expect(landline2.status()).toBe(200);
+    expect((await landline2.json()).phone).toBe('+49217377918');
+
+    // Zu kurze deutsche Nummer -> 400 mit deutschem Hinweis
+    const tooShort = await request.post(`${API}/persons`, {
+      headers,
+      data: { surname: `EckeTelKurz-${base}`, phone: '02173 77' },
+    });
+    expect(tooShort.status()).toBe(400);
+    expect((await tooShort.json()).detail).toContain('zu kurz');
+
+    // Unbekannter Mobilfunk-Vorwahlbereich (11xx existiert nicht) -> 400
+    const badMobile = await request.post(`${API}/persons`, {
+      headers,
+      data: { surname: `EckeTelMobil-${base}`, phone: '0111 1234567' },
+    });
+    expect(badMobile.status()).toBe(400);
+    expect((await badMobile.json()).detail).toContain('Vorwahlbereich');
+
+    // Ungültige Nummer per PUT abgelehnt, gültige Korrektur akzeptiert
+    const badPut = await request.put(`${API}/persons/${(await landline.json()).id}`, {
+      headers,
+      data: { phone: '0111 1' },
+    });
+    expect(badPut.status()).toBe(400);
+    const goodPut = await request.put(`${API}/persons/${(await landline.json()).id}`, {
+      headers,
+      data: { phone: '+49 2173 77918' },
+    });
+    expect(goodPut.status()).toBe(200);
+    expect((await goodPut.json()).phone).toBe('+49217377918');
+  });
+
   test('6. UI-Formular: E-Mail-Validierung und Telefon-Spalte', async ({ page, request }) => {
     const token = await ensureLoggedIn(page);
     const headers = { Authorization: `Bearer ${token}` };
