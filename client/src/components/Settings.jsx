@@ -12,6 +12,7 @@ import {
 import WebhookManager from "./WebhookManager.jsx";
 import TemplatesEditor from "./TemplatesEditor.jsx";
 import GeoStatusPanel from "./GeoStatusPanel.jsx";
+import { loadAppearance } from "../services/appearance.js";
 import i18n from "../i18n/de.json";
 import EmptyState from "./EmptyState.jsx";
 
@@ -171,6 +172,26 @@ const GROUPS = [
     fields: [
       { key: "geo.sync_enabled", type: "checkbox", label: i18n["settings.groups.geo.syncEnabled"], hint: i18n["settings.groups.geo.syncEnabledHint"] },
       { key: "geo.interval_days", type: "number", label: i18n["settings.groups.geo.intervalDays"], hint: i18n["settings.groups.geo.intervalDaysHint"] },
+    ],
+  },
+  {
+    // Erscheinungsbild (Skins, Logo, Umgebungs-Badge): Skin-Wechsel,
+    // Vereins-Logo und Test/Produktion-Badge. Bewusst installationseigene
+    // Konfiguration – keine hart codierten Grafiken im Client-Bundle.
+    id: "appearance",
+    fields: [
+      {
+        key: "ui.skin",
+        type: "select",
+        options: [
+          { value: "moon", label: i18n["settings.groups.appearance.skinMoon"] },
+          { value: "dlrg", label: i18n["settings.groups.appearance.skinDlrg"] },
+        ],
+        label: i18n["settings.groups.appearance.skin"],
+        hint: i18n["settings.groups.appearance.skinHint"],
+      },
+      { key: "ui.logo_url", type: "text", label: i18n["settings.groups.appearance.logoUrl"], hint: i18n["settings.groups.appearance.logoUrlHint"] },
+      { key: "ui.env_badge", type: "text", label: i18n["settings.groups.appearance.envBadge"], hint: i18n["settings.groups.appearance.envBadgeHint"] },
     ],
   },
 ];
@@ -429,6 +450,8 @@ export default function Settings() {
       setSettings(updated);
       setFormValues(initialFormValues(updated));
       setClearedSecrets({});
+      // Erscheinung sofort übernehmen (Skin/Badge/Logo gelten installationsweit)
+      loadAppearance();
       setSettingsMessage(i18n["settings.groups.saved"]);
     } catch (err) {
       setSettingsError(err.response?.data?.detail || i18n["settings.groups.error"]);
@@ -688,7 +711,27 @@ export default function Settings() {
           )}
           <div className="grid gap-3 md:grid-cols-2">
             {activeGroup.fields.map((field) =>
-              field.type === "checkbox" ? (
+              field.type === "select" ? (
+                <label key={field.key} className="block">
+                  <span className="block mb-1">{field.label}</span>
+                  <select
+                    id={fieldId(field.key)}
+                    value={formValues[field.key] || field.options[0].value}
+                    onChange={(e) => setSettingValue(field.key, e.target.value)}
+                    disabled={settingsLoading}
+                    className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
+                  >
+                    {field.options.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  {field.hint && (
+                    <span className="block mt-1 text-xs text-moon-200">{field.hint}</span>
+                  )}
+                </label>
+              ) : field.type === "checkbox" ? (
                 <label key={field.key} className="flex flex-wrap items-center gap-2 md:col-span-2">
                   <input
                     id={fieldId(field.key)}

@@ -1426,6 +1426,49 @@ def _merge_webhook_secrets(db: Session, new_list) -> list:
     return merged
 
 
+# ---------------------------------------------------------------------------
+# Erscheinungsbild (Skins): Skin-Kennung, Logo-URL und Umgebungs-Badge sind
+# Einstellungen pro Installation – damit sich ein Testsystem unmistakbar vom
+# Produktivsystem unterscheiden lässt. Keine Geheimnisse: öffentlich lesbar
+# (die Anmeldeseite braucht sie schon vor dem Login), schreiben nur Admins
+# per PUT /api/settings (Validierung in _validate_appearance_keys).
+# ---------------------------------------------------------------------------
+
+SKIN_IDS = ("moon", "dlrg")
+
+_LOGO_URL_RE = re.compile(r"^(https?://|/|data:image/)")
+
+
+def _validate_appearance_keys(settings: dict) -> None:
+    """Erscheinungs-Keys eines Settings-PUTs prüfen (400 mit deutschem Detail)."""
+    skin = settings.get("ui.skin")
+    if skin not in (None, "") and skin not in SKIN_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unbekannter Skin. Erlaubt: " + ", ".join(SKIN_IDS),
+        )
+    logo = settings.get("ui.logo_url")
+    if logo not in (None, ""):
+        if not isinstance(logo, str) or not _LOGO_URL_RE.match(logo):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Logo muss eine URL (http(s)://…), ein Pfad (/…) oder data:image/… sein",
+            )
+
+
+@app.get("/api/appearance")
+def get_appearance(db: Session = Depends(get_db)):
+    """Öffentliches Erscheinungsbild ohne Anmeldung: Skin, Logo-URL, Badge.
+
+    Nur darstellungsrelevante Werte aus den Einstellungen – keine Secrets.
+    """
+    return {
+        "skin": crud.get_setting_value(db, "ui.skin") or "moon",
+        "logo_url": crud.get_setting_value(db, "ui.logo_url") or "",
+        "env_badge": crud.get_setting_value(db, "ui.env_badge") or "",
+    }
+
+
 @app.get("/api/settings")
 def get_settings(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     """Alle Einstellungen (Admin). Secrets werden maskiert zurückgegeben."""
@@ -1441,6 +1484,7 @@ def put_settings(payload: SettingUpdate, request: Request, db: Session = Depends
     """
     _require_admin(current_user)
     settings = dict(payload.settings)
+    _validate_appearance_keys(settings)
     if isinstance(settings.get("webhooks.list"), list):
         settings["webhooks.list"] = _merge_webhook_secrets(db, settings["webhooks.list"])
     updated = crud.update_settings(db, settings)

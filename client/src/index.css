@@ -9,3 +9,49 @@
   width: 100%;
   min-width: 0;
 }
+
+/* --- Skins (Erscheinungsbild) ------------------------------------------
+   Die Tailwind-Palette „moon“ verweist auf diese CSS-Variablen (siehe
+   tailwind.config.cjs). Ein Skin setzt <html data-skin="…"> und überschreibt
+   nur die Variablen – Komponenten ändern sich nicht, der Skin gilt
+   installationsweit und wird über Einstellungen → Erscheinungsbild gewählt
+   (öffentlich lesbar von GET /api/appearance).
+
+   Neuen Skin ergänzen: (1) hier Block [data-skin="name"] mit zehn
+   Tonwerten (50 hell … 900 dunkel; 200 = Haupttext, 600 = Buttons,
+   800 = Panels, 900 = Seitenhintergrund), (2) SKIN_IDS in backend/app/main.py,
+   (3) Select-Option in client/src/components/Settings.jsx, (4) Theme-Color-
+   Eintrag in client/src/services/appearance.js, (5) Text in i18n/de.json. */
+
+:root,
+[data-skin="moon"] {
+  --c-moon-50: 240 249 255;
+  --c-moon-100: 224 242 254;
+  --c-moon-200: 186 230 253;
+  --c-moon-300: 125 211 252;
+  --c-moon-400: 56 189 248;
+  --c-moon-500: 14 165 233;
+  --c-moon-600: 2 132 199;
+  --c-moon-700: 3 105 161;
+  --c-moon-800: 7 89 133;
+  --c-moon-900: 12 74 110;
+}
+
+/* DLRG-Skin: orientiert am Corporate Design der DLRG – Hausfarbe Rot
+   (Bildschirm: RGB 227/6/19 = #E30613, vgl. CD-/CI-Handbuch der DLRG).
+   Die dunkle Grundstruktur bleibt erhalten (900 = Seitenhintergrund,
+   200 = Haupttext), damit alle bestehenden Klassen funktionieren; Gelb
+   bleibt die zweite Hausfarbe und kommt im Umgebungs-Badge zum Einsatz. */
+[data-skin="dlrg"] {
+  --c-moon-50: 255 245 245;
+  --c-moon-100: 255 232 232;
+  --c-moon-200: 255 214 214;
+  --c-moon-300: 255 179 179;
+  --c-moon-400: 248 113 113;
+  --c-moon-500: 227 6 19;
+  --c-moon-600: 185 5 16;
+  --c-moon-700: 143 4 12;
+  --c-moon-800: 74 12 16;
+  --c-moon-900: 40 6 9;
+}
+

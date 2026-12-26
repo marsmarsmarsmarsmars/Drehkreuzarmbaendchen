@@ -1,11 +1,13 @@
 import React, { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../services/api.ts";
+import useAppearance from "../hooks/useAppearance.js";
 import i18n from "../i18n/de.json";
 
 export default function Sidebar() {
   const location = useLocation();
   const { logout, role } = useAuth();
+  const appearance = useAppearance();
   const [open, setOpen] = useState(false);
   const toggle = () => setOpen(!open);
 
@@ -78,6 +80,17 @@ export default function Sidebar() {
         className={`fixed inset-y-0 left-0 bg-moon-800 dark:bg-slate-900 text-white w-64 transform ${open ? "translate-x-0" : "-translate-x-full"} md:translate-x-0 transition-transform duration-200 ease-in-out z-10`}
       >
         <div className="p-4 border-b border-moon-600">
+          {/* Logo/Grafik: skinunabhängig einbindbar (Einstellungen →
+              Erscheinungsbild), z. B. DLRG-Logo-Generator-URL */}
+          {appearance.logoUrl && (
+            <img
+              id="sidebar-logo"
+              src={appearance.logoUrl}
+              alt={i18n["appearance.logo"]}
+              className="max-h-14 w-auto mb-2 rounded bg-white p-1"
+              loading="lazy"
+            />
+          )}
           <h2 className="text-lg font-bold">{i18n["app.title"]}</h2>
         </div>
         <ul className="mt-2">

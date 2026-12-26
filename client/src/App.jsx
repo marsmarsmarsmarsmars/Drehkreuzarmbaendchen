@@ -26,13 +26,18 @@ import ThemeToggle from "./components/ThemeToggle.jsx";
 import ShortcutsOverlay from "./components/ShortcutsOverlay.jsx";
 import OfflineBanner from "./components/OfflineBanner.jsx";
 import useHotkeys from "./hooks/useHotkeys.js";
+import useAppearance from "./hooks/useAppearance.js";
 import { applyTheme } from "./components/ThemeToggle.jsx";
+import { loadAppearance } from "./services/appearance.js";
 import { useAuth } from "./services/api.ts";
 import { startOfflineSync } from "./services/offlineQueue.js";
 
 export default function App() {
   const { token, role } = useAuth();
   const [showShortcuts, setShowShortcuts] = useState(false);
+  // Erscheinungsbild (Skin/Logo/Umgebungs-Badge): öffentlich von der API,
+  // skinunabhängig – das Badge macht Test- vom Produktivsystem unterscheidbar.
+  const appearance = useAppearance();
 
   // Theme früh anwenden (Runde 6, Punkt 38), damit beim ersten Rendern
   // keine falsche Farbigkeit aufblitzt.
@@ -46,6 +51,11 @@ export default function App() {
     applyTheme(mode);
   }, []);
 
+  // Erscheinungswerte vom Server laden (Cache deckt den ersten Render ab).
+  React.useEffect(() => {
+    loadAppearance();
+  }, []);
+
   // Offline-Sync-Worker starten (Runde 7, Punkt 35): bei jedem online-Event
   // und alle 30 s wird die Warteschlange an die API gesendet.
   React.useEffect(() => startOfflineSync(), []);
@@ -55,6 +65,17 @@ export default function App() {
 
   return (
     <div className="flex h-screen">
+      {/* Umgebungs-Badge: z. B. „TESTSYSTEM“ – prominent über der gesamten
+          App (auch auf der Anmeldeseite), damit Test- und Produktivsystem
+          auf einen Blick unterscheidbar sind. Leer = kein Badge. */}
+      {appearance.envBadge && (
+        <div
+          id="env-badge"
+          className="fixed top-0 left-1/2 -translate-x-1/2 z-50 bg-yellow-400 text-black font-bold tracking-wide px-4 py-1 rounded-b-lg shadow-lg border-x-2 border-b-2 border-black"
+        >
+          {appearance.envBadge}
+        </div>
+      )}
       <Sidebar />
       {token && <NotificationBell />}
       {token && (

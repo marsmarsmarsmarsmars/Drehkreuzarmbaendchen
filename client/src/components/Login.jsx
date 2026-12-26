@@ -11,8 +11,10 @@ import {
   totpEnrollConfirm,
 } from "../services/api.ts";
 import i18n from "../i18n/de.json";
+import useAppearance from "../hooks/useAppearance.js";
 
 export default function Login() {
+  const appearance = useAppearance();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState(null);
@@ -214,6 +216,18 @@ export default function Login() {
 
   return (
     <div className="max-w-sm w-full bg-moon-800 p-6 rounded shadow-lg">
+      {/* Logo/Grafik (skinunabhängig konfigurierbar): macht das System
+          – z. B. Test vs. Produktion – schon vor der Anmeldung erkennbar */}
+      {appearance.logoUrl && (
+        <div className="flex justify-center mb-3">
+          <img
+            id="login-logo"
+            src={appearance.logoUrl}
+            alt={i18n["appearance.logo"]}
+            className="max-h-16 w-auto rounded bg-white p-1"
+          />
+        </div>
+      )}
       <h2 className="text-xl mb-4 text-center">{i18n["login.title"]}</h2>
       {error && <div className="text-red-400 mb-2">{error}</div>}
       {firstSetup ? (
