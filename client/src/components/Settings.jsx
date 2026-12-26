@@ -11,6 +11,7 @@ import {
 } from "../services/api.ts";
 import WebhookManager from "./WebhookManager.jsx";
 import TemplatesEditor from "./TemplatesEditor.jsx";
+import GeoStatusPanel from "./GeoStatusPanel.jsx";
 import i18n from "../i18n/de.json";
 import EmptyState from "./EmptyState.jsx";
 
@@ -162,6 +163,14 @@ const GROUPS = [
     id: "security",
     fields: [
       { key: "security.totp_admin_required", type: "checkbox", label: i18n["settings.groups.security.totpAdminRequired"], hint: i18n["settings.groups.security.hint"] },
+    ],
+  },
+  {
+    // Geo-Referenzdaten (PLZ/Ort/Vorwahl): opt-in, siehe geodata.py
+    id: "geo",
+    fields: [
+      { key: "geo.sync_enabled", type: "checkbox", label: i18n["settings.groups.geo.syncEnabled"], hint: i18n["settings.groups.geo.syncEnabledHint"] },
+      { key: "geo.interval_days", type: "number", label: i18n["settings.groups.geo.intervalDays"], hint: i18n["settings.groups.geo.intervalDaysHint"] },
     ],
   },
 ];
@@ -652,6 +661,7 @@ export default function Settings() {
         <WebhookManager settings={settings} onSaved={loadSettings} />
       )}
       {activeGroup?.custom === "templates" && <TemplatesEditor onSaved={loadSettings} />}
+      {activeTab === "geo" && <GeoStatusPanel onSynced={loadSettings} />}
 
       {activeGroup && !activeGroup.custom && (
         <form
@@ -679,7 +689,7 @@ export default function Settings() {
           <div className="grid gap-3 md:grid-cols-2">
             {activeGroup.fields.map((field) =>
               field.type === "checkbox" ? (
-                <label key={field.key} className="flex items-center gap-2 md:col-span-2">
+                <label key={field.key} className="flex flex-wrap items-center gap-2 md:col-span-2">
                   <input
                     id={fieldId(field.key)}
                     type="checkbox"
@@ -689,6 +699,9 @@ export default function Settings() {
                     className="w-4 h-4"
                   />
                   <span>{field.label}</span>
+                  {field.hint && (
+                    <span className="w-full text-xs text-moon-200">{field.hint}</span>
+                  )}
                 </label>
               ) : (
                 <label key={field.key} className="block">

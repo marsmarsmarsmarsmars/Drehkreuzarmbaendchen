@@ -19,7 +19,7 @@ from typing import List
 
 from sqlalchemy.orm import Session
 
-from . import backup, crud, models, nextcloud, notify, xlsxio
+from . import backup, crud, geodata, models, nextcloud, notify, xlsxio
 
 logger = logging.getLogger(__name__)
 
@@ -260,3 +260,52 @@ def _maybe_run_daily_reminders(db_factory) -> None:
             logger.info("Rückgabe-Erinnerung: %d Einträge fällig", count)
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# Geo-Referenzdaten: Auto-Update (PLZ/Ort/Vorwahl, opt-in)
+# ---------------------------------------------------------------------------
+
+async def geo_worker(db_factory) -> None:
+    """Aktualisiert die Fremddaten (PLZ/Ort/Vorwahl) im Interval-Intervall.
+
+    Prüft einmal pro Minute, ob ``geo.sync_enabled`` aktiv ist und
+    ``geo.last_sync`` älter als ``geo.interval_days`` Tage (Default 14)
+    ist.  Dann werden beide Quellen geladen und die Tabellen ersetzt
+    (siehe ``geodata.run_sync``).  Ohne Aktivierung passiert nichts –
+    die Anwendung bleibt damit vollständig offlinefähig.
+    """
+    while True:
+        await asyncio.sleep(60)
+        try:
+            _maybe_geo_sync(db_factory)
+        except Exception:
+            logger.exception("Geo-Worker fehlgeschlagen")
+
+
+def _maybe_geo_sync(db_factory) -> None:
+    db: Session = db_factory()
+    try:
+        if not notify.setting_truthy(crud.get_setting_value(db, "geo.sync_enabled")):
+            return
+        interval_days = geodata.DEFAULT_INTERVAL_DAYS
+        raw = crud.get_setting_value(db, "geo.interval_days")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+            interval_days = int(raw)
+        last_raw = crud.get_setting_value(db, "geo.last_sync")
+        if last_raw:
+            try:
+                last_dt = datetime.fromisoformat(str(last_raw).replace("Z", ""))
+            except (ValueError, TypeError):
+                last_dt = None
+            if last_dt is not None and datetime.utcnow() - last_dt < timedelta(days=interval_days):
+                return
+        result = geodata.run_sync(db)
+        logger.info(
+            "Geo-Sync: %d Vorwahlen, %d PLZ-Einträge",
+            result.get("area_codes", 0),
+            result.get("plz_orte", 0),
+        )
+    finally:
+        db.close()
+

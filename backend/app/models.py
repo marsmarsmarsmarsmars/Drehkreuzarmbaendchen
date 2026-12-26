@@ -113,6 +113,32 @@ class NumberRange(Base):
             return []
 
 
+class AreaCode(Base):
+    """Deutsche Ortsnetzkennzahl (Vorwahl) ohne führende Landeskennzahl.
+
+    Wird per opt-in-Sync von der Bundesnetzagentur (OZRNB-Liste) befüllt
+    (siehe ``geodata.py``); ohne Sync bleibt die Tabelle leer und die
+    Vorwahl-Prüfung bleibt strukturell (siehe ``phonedata.py``).
+    """
+    __tablename__ = "area_codes"
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String, unique=True, nullable=False, index=True)  # z. B. "201" (= 0201 Essen)
+    name = Column(String, nullable=True)                            # Ortsnetzname, z. B. "Essen"
+
+
+class PlzOrt(Base):
+    """Postleitzahl → Ort-Zuordnung (GeoNames „DE.zip“, CC BY 4.0).
+
+    ``plz`` bleibt bewusst String (führende Nullen, z. B. "01945").
+    Wird per opt-in-Sync befüllt (siehe ``geodata.py``).
+    """
+    __tablename__ = "plz_orte"
+    id = Column(Integer, primary_key=True, index=True)
+    plz = Column(String, nullable=False, index=True)   # 5-stellig, als String (leading zeros!)
+    ort = Column(String, nullable=False)               # Ortsname
+    bundesland = Column(String, nullable=True)         # admin name1 (z. B. "Brandenburg")
+
+
 class Person(Base):
     """A person (club member / swimmer).
 
@@ -132,6 +158,8 @@ class Person(Base):
     username = Column(String, nullable=True)                              # Username
     email = Column(String, nullable=True)
     phone = Column(String, nullable=True)                                   # Telefon (international normalisiert)
+    plz = Column(String, nullable=True)                                     # Postleitzahl (5-stellig, String)
+    ort = Column(String, nullable=True)                                      # Ort/Ortsname
 
     bands = relationship("Band", back_populates="person")
 
@@ -487,6 +515,8 @@ class PersonCreate(BaseModel):
     username: Optional[str] = None            # Username
     email: Optional[str] = None
     phone: Optional[str] = None               # Telefon (wird normalisiert)
+    plz: Optional[str] = None                 # Postleitzahl (5-stellig)
+    ort: Optional[str] = None                 # Ort/Ortsname
 
 
 class PersonUpdate(BaseModel):
@@ -499,6 +529,8 @@ class PersonUpdate(BaseModel):
     username: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    plz: Optional[str] = None
+    ort: Optional[str] = None
 
 
 class PersonBandRead(BaseModel):
@@ -520,6 +552,9 @@ class PersonRead(BaseModel):
     username: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    plz: Optional[str] = None
+    ort: Optional[str] = None
+    warnings: List[str] = []
     full_name: str
     bands: List[PersonBandRead] = []
 

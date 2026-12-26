@@ -13,7 +13,7 @@ Dieses Projekt verwaltet die Ausgabe und Rückgabe von Armbändern mit Chip‑Nu
 * Reservieren und Reservierung aufheben von Bändern
 * Verlust melden für ausgegebene Bänder, „Wieder auffinden“ stellt den vorherigen Zustand wieder her
 * Tauschen: zwei Bändchen derselben Person können getauscht werden (Ziel‑Band muss verfügbar sein)
-* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail, Telefon mit Auto‑Konvertierung ins internationale Format und Plausibilitätsprüfung) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
+* Personen‑Stammdaten (Personen‑ID‑VMS, Namen, Geburtsdatum, Geschlecht, User‑Account, E‑Mail, Telefon mit Auto‑Konvertierung ins internationale Format und Plausibilitätsprüfung, **PLZ/Ort mit optionaler Fremddaten‑Prüfung**) mit Import als CSV, XML (DLRG‑„personenTable“) oder JSON (auch alte DLRG‑Spaltennamen)
 * Trainingsgruppen voll funktional (anlegen, Mitglieder pflegen, umbenennen, löschen)
 * Historie je Band und je Person
 * Automatischer Export (JSON + CSV) 30 Minuten nach der letzten Änderung, zusätzlich manueller Export
@@ -33,6 +33,7 @@ Drehkreuz‑Armbändchen/
 │   │   ├─ models.py
 │   │   ├─ crud.py
 │   │   ├─ phonedata.py           # Deutsche Vorwahlen: Prüfregeln für Telefonnummern
+│   │   ├─ geodata.py             # Fremde Referenzdaten: BNetzA-Vorwahlliste + GeoNames-PLZ (opt-in)
 │   │   ├─ auth.py
 │   │   ├─ scheduler.py
 │   │   └─ i18n.py
@@ -245,6 +246,8 @@ Personen‑Stammdaten (Menü: **Personen → anlegen**):
 | **Username** | Benutzername des Accounts. |
 | **Email** | E‑Mail‑Adresse (wird validiert; ungültige Adressen lehnt das Backend mit 400 ab). |
 | **Telefon** | Optional. Wird automatisch ins internationale Format (E.164) konvertiert und geprüft: `0170 1234567` → `+491701234567`, `(02173) 77918` → `+49217377918`, `0049 …` → `+49…`. Deutsche Nummern werden gegen Mindestlänge und Mobilfunk‑Vorwahlbereiche (015x/016x/017x) geprüft (siehe `backend/app/phonedata.py`); ungültige Nummern lehnt das Backend mit 400 ab. |
+| **PLZ** | Optional. Wenn gefüllt: müssen genau 5 Ziffern sein, sonst 400. Mit aktiviertem Geo‑Sync (siehe „PLZ/Ort/Vorwahl‑Prüfung“) zusätzlich: die PLZ muss in der GeoNames‑Liste existieren und zum Ort passen – sonst 400. |
+| **Ort** | Optional. Mit aktiviertem Geo‑Sync wird geprüft, dass der Ort zur angegebenen PLZ gehört (sonst 400). Im Formular gibt es eine Autovervollständigung (Datalist) über `GET /api/geo/plz-suggest`. |
 
 * **Liste** aller Personen mit Übersicht über die zugeordneten Bänder.
 * **Band zuordnen** – verfügbares Band direkt von der Personenseite aus ausgeben.
@@ -311,6 +314,21 @@ Objekt mit `fields` (Feldnamen in Reihenfolge) und `data` (Zeilen). Pro Zeile we
 ```
 
 Fehler (ungenutztes/ungültiges XML bzw. JSON, fehlende Pflichtspalte) werden mit `400` und einer deutschen Fehlermeldung zurückgemeldet.
+
+### PLZ/Ort/Vorwahl‑Prüfung (Fremde Referenzdaten, **opt‑in**)
+Die Anwendung bringt **keine** großen Datenmengen mit: Ohne Aktivierung bleibt sie vollständig offlinefähig und prüft nur strukturell (PLZ muss 5 Ziffern haben). Erst wenn ein Admin die Fremddaten aktiviert (Einstellungen → **PLZ/Ort/Vorwahl**; beim Aufruf von `install-armv6.sh wird bewusst gefragt), werden zwei Quellen geladen:
+
+| Quelle | Inhalt | Lizenz |
+|--------|--------|--------|
+| **Bundesnetzagentur** – OZRNB (`NVONB.INTERNET.OZRNB.zip`) | Amtliche Liste aller deutschen Ortsnetzkennzahlen (Vorwahlen ohne führende 0), ca. 5.200 Einträge | Amtliche Veröffentlichung (Open Data) |
+| **GeoNames** – `DE.zip` | Postleitzahl → Ort‑Zuordnung für Deutschland, ca. 23.300 Einträge | **CC BY 4.0** – © GeoNames, https://www.geonames.org/ |
+
+* **Speicherort:** `backend/data/geo/` (gitignoret – Fremddaten gehören nie ins Repository).
+* **Auto‑Update:** ein Hintergrund‑Worker prüft/minütlich, ob das Intervall (Standard **14 Tage**, einstellbar über `geo.interval_days`) abgelaufen ist, und lädt dann beide Quellen neu.
+* **Governance:** Die Nutzung ist opt‑in (Default **aus**). Beim Installieren fragt `install-armv6.sh` bewusst nach. Ein **Quellenwechsel** (der SHA‑256‑Fingerprint einer Quelle ändert sich) wird dem Admin als In‑App‑Benachrichtigung gemeldet und im Statuspanel ausgewiesen.
+* **Prüfregeln bei Personen:** PLZ non‑empty → genau 5 Ziffern (immer, 400 bei Fehler). Mit gefüllter Geo‑Tabelle zusätzlich: PLZ muss existieren und der Ort muss zur PLZ gehören (400 bei Fehler). Ein **Vorwahl‑zu‑Ort‑Missmatch** (z. B. 089er‑Nummer mit Ort Berlin) ist bewusst nur eine **Warnung** (nicht blockierend), da Ortsnetzkennzahlen und Wohnort nicht zwingend zusammenpassen müssen (Firmen‑DC, Umzüge). Mobilfunk (015x/016x/017x) wird nicht gewarnt.
+* **API:** `GET /api/geo/status` (Admin), `POST /api/geo/sync` (Admin, manueller Sync), `GET /api/geo/plz-suggest?q=` (jeder eingeloggte User; Autovervollständigung PLZ→Ort).
+* **Import:** CSV/XML/JSON/XLSX‑Import erkennt zusätzlich die Spalten `PLZ`/`Postleitzahl`/`ZIP` und `Ort`/`Stadt`/`City`.
 
 ### Trainingsgruppen
 * Gruppe anlegen (Name), **Mitglieder** per Person‑Auswahl hinzufügen und wieder entfernen, Gruppe umbenennen und löschen.

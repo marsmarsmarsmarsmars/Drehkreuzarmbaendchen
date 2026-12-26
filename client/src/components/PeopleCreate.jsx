@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { createPerson } from "../services/api.ts";
 import { useSessionDraft } from "../hooks/useSessionDraft.js";
+import { useGeoSuggestions } from "../hooks/useGeoSuggestions.js";
 import i18n from "../i18n/de.json";
 
 const EMPTY = {
@@ -14,6 +15,8 @@ const EMPTY = {
   username: "",
   email: "",
   phone: "",
+  plz: "",
+  ort: "",
 };
 
 const FIELDS = [
@@ -26,6 +29,8 @@ const FIELDS = [
   { key: "username", label: i18n["people.field.username"], type: "text" },
   { key: "email", label: i18n["people.email"], type: "email" },
   { key: "phone", label: i18n["people.field.phone"], type: "tel" },
+  { key: "plz", label: i18n["people.field.plz"], type: "text", inputMode: "numeric", maxLength: 5 },
+  { key: "ort", label: i18n["people.field.ort"], type: "text", list: "person-ort-options" },
 ];
 
 export default function PeopleCreate() {
@@ -34,6 +39,8 @@ export default function PeopleCreate() {
   const [fields, setFields, clearDraft] = useSessionDraft("people-create", EMPTY);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // PLZ→Ort-Vorschläge (Fremddaten, opt-in; leer ohne Geo-Sync).
+  const ortOptions = useGeoSuggestions(fields.plz);
 
   const set = (key, value) => setFields((f) => ({ ...f, [key]: value }));
 
@@ -50,10 +57,14 @@ export default function PeopleCreate() {
       const payload = { ...fields };
       // Datum: leer → null (sonst 422 beim Backend)
       payload.birthdate = fields.birthdate || null;
-      await createPerson(payload);
+      const res = await createPerson(payload);
+      const warnings = res && !res.offline ? res.warnings || [] : [];
       clearDraft();
       navigate("/people", {
-        state: { message: i18n["people.created"].replace("{name}", fields.surname.trim()) },
+        state: {
+          message: i18n["people.created"].replace("{name}", fields.surname.trim()),
+          ...(warnings.length > 0 ? { warnings } : {}),
+        },
       });
     } catch (err) {
       setError(err.response?.data?.detail || i18n["people.create.error"]);
@@ -71,12 +82,20 @@ export default function PeopleCreate() {
             <input
               id={f.key === "surname" ? "person-name" : "person-" + f.key}
               type={f.type}
+              inputMode={f.inputMode}
+              maxLength={f.maxLength}
+              list={f.list}
               value={fields[f.key]}
               onChange={(e) => set(f.key, e.target.value)}
               className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
             />
           </label>
         ))}
+        <datalist id="person-ort-options">
+          {ortOptions.map((o) => (
+            <option key={o.plz + "-" + o.ort} value={o.ort} />
+          ))}
+        </datalist>
         {error && <p className="text-red-400">{error}</p>}
         <div className="flex gap-2">
           <button

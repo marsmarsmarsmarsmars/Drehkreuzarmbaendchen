@@ -89,6 +89,42 @@ mkdir -p backend/data
 sudo chown -R armbaendchen:armbaendchen backend/data
 
 # ----------------------------
+# 6b. Governance: Fremddaten nur auf ausdrücklichen Wunsch (opt-in).
+#     Quellen: BNetzA-Vorwahlliste (OZRNB) + GeoNames-PLZ-Zuordnung
+#     (CC BY 4.0). Ohne Aktivierung bleibt die Anwendung offlinefähig;
+#     spätere Umschaltung jederzeit unter Einstellungen → PLZ/Ort/Vorwahl.
+# ----------------------------
+GEO_SYNC=0
+if [[ $AUTOYES -eq 1 ]]; then
+  echo "Auto‑confirm enabled – Fremddaten werden NICHT geladen (opt-in; später aktivierbar)."
+else
+  echo ""
+  echo "Option: Fremde Referenzdaten laden für PLZ/Ort/Vorwahl-Prüfung?"
+  echo "  - Bundesnetzagentur: Ortsnetzkennzahlen (OZRNB, amtliche Liste)"
+  echo "  - GeoNames: Postleitzahlen Deutschland (Lizenz CC BY 4.0)"
+  echo "Die Dateien landen in backend/data/geo/ (nicht im Git) und werden"
+  echo "alle 14 Tage automatisch aktualisiert (Quellenwechsel wird gemeldet)."
+  read -r -p "Fremddaten laden? [y/N] " GEO_REPLY
+  if [[ $GEO_REPLY =~ ^[JjYy]$ ]]; then
+    GEO_SYNC=1
+  fi
+fi
+if [[ $GEO_SYNC -eq 1 ]]; then
+  sudo -u armbaendchen /opt/armbaendchen/venv/bin/python - <<'PYEOF'
+import sys
+sys.path.insert(0, "/opt/armbaendchen/backend")
+from app import crud
+from app.main import SessionLocal
+db = SessionLocal()
+try:
+    crud.update_settings(db, {"geo.sync_enabled": True})
+finally:
+    db.close()
+print("Fremddaten aktiviert (geo.sync_enabled=true).")
+PYEOF
+fi
+
+# ----------------------------
 # 7. Install systemd service (service file lives in /opt/armbaendchen/service/)
 # ----------------------------
 SERVICE_FILE="/opt/armbaendchen/service/armbaendchen.service"

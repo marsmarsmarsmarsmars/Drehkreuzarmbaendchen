@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import auth, backup, crud, i18n, models, nextcloud, notify, oidc, pdfreport, scheduler, stats, totp, xlsxio
+from . import auth, backup, crud, geodata, i18n, models, nextcloud, notify, oidc, pdfreport, scheduler, stats, totp, xlsxio
 from .models import (
     AuditLogPage,
     AuditLogRead,
@@ -119,6 +119,8 @@ def _apply_migration() -> None:
                 ("username", "VARCHAR"),
                 ("email", "VARCHAR"),
                 ("phone", "VARCHAR"),
+                ("plz", "VARCHAR"),
+                ("ort", "VARCHAR"),
             ):
                 if col not in cols:
                     conn.execute(text(f"ALTER TABLE persons ADD COLUMN {col} {decl}"))
@@ -1703,6 +1705,36 @@ def nextcloud_upload_endpoint(request: Request, db: Session = Depends(get_db), c
 
 
 # ---------------------------------------------------------------------------
+# Geo-Referenzdaten: PLZ/Ort/Vorwahl (opt-in; siehe geodata.py)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/geo/status")
+def geo_status_endpoint(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Sync-Status + Quellen-Fingerprints (Admin)."""
+    _require_admin(current_user)
+    return geodata.status(db)
+
+
+@app.post("/api/geo/sync")
+def geo_sync_endpoint(request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Fremddaten jetzt laden (Admin). Läuft synchron; blockiert nur diesen Request."""
+    _require_admin(current_user)
+    result = geodata.run_sync(db)
+    _audit(db, "geo.sync", current_user, entity="geo", detail={"result": {k: v for k, v in result.items() if k != "sources"}}, request=request)
+    return result
+
+
+@app.get("/api/geo/plz-suggest")
+def geo_plz_suggest_endpoint(q: str = "", db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    """Autovervollständigung PLZ→Ort (jeder eingeloggte User).
+
+    Ohne aktivierten Sync (leere Tabelle) immer ``[]`` – die Anwendung
+    bleibt damit ohne Fremddaten vollständig nutzbar.
+    """
+    return crud.plz_suggest(db, q)
+
+
+# ---------------------------------------------------------------------------
 # Startup – launch background export worker
 # ---------------------------------------------------------------------------
 
@@ -1718,6 +1750,9 @@ def start_background_tasks():
     loop.create_task(scheduler.reminder_worker(SessionLocal))
     # Runde 4: tägliches Backup (Punkt 24) + Integritätsprüfung (Punkt 45).
     loop.create_task(scheduler.maintenance_worker(SessionLocal))
+    # Geo-Referenzdaten (PLZ/Ort/Vorwahl): Auto-Update alle
+    # ``geo.interval_days`` Tage (Default 14), nur wenn aktiviert.
+    loop.create_task(scheduler.geo_worker(SessionLocal))
 
 
 # ---------------------------------------------------------------------------
@@ -1756,7 +1791,11 @@ def create_person_endpoint(person: PersonCreate, request: Request, db: Session =
         username=person.username,
         email=person.email,
         phone=person.phone,
+        plz=person.plz,
+        ort=person.ort,
     )
+    # Weiche Warnungen (z. B. Vorwahl↔Ort-Missmatch) ans Response hängen.
+    created.warnings = crud.person_warnings(db, created)
     _audit(db, "person.create", current_user, entity="person", entity_id=created.id, detail={"name": created.full_name}, request=request)
     # Runde 3 (Punkte 1/2/21): Ereignis-Hook „person_created“
     notify.enqueue_event("person_created", _notify_context(db, current_user, person=created))
@@ -1779,7 +1818,11 @@ def update_person_endpoint(person_id: int, person: PersonUpdate, request: Reques
         username=person.username,
         email=person.email,
         phone=person.phone,
+        plz=person.plz,
+        ort=person.ort,
     )
+    # Weiche Warnungen (z. B. Vorwahl↔Ort-Missmatch) ans Response hängen.
+    updated.warnings = crud.person_warnings(db, updated)
     _audit(db, "person.update", current_user, entity="person", entity_id=updated.id, detail={"name": updated.full_name}, request=request)
     return updated
 
@@ -1941,6 +1984,13 @@ CSV_COLUMN_MAP = {
     "mobil": "phone",
     "mobile": "phone",
     "telephone": "phone",
+    "plz": "plz",
+    "postleitzahl": "plz",
+    "zip": "plz",
+    "ort": "ort",
+    "stadt": "ort",
+    "city": "ort",
+    "town": "ort",
 }
 
 
@@ -2247,6 +2297,8 @@ def import_persons(
                             username=fields.get("username"),
                             email=fields.get("email"),
                             phone=fields.get("phone"),
+                            plz=fields.get("plz"),
+                            ort=fields.get("ort"),
                         )
                         updated += 1
                         continue
@@ -2261,6 +2313,8 @@ def import_persons(
                     username=fields.get("username"),
                     email=fields.get("email"),
                     phone=fields.get("phone"),
+                    plz=fields.get("plz"),
+                    ort=fields.get("ort"),
                 )
                 created += 1
             except HTTPException as e:

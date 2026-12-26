@@ -21,6 +21,16 @@ export default function People() {
       {location.state?.message && (
         <p className="mb-3 text-green-400">{location.state.message}</p>
       )}
+      {location.state?.warnings?.length > 0 && (
+        <div className="mb-3 text-amber-300">
+          <p className="font-semibold">{i18n["people.warnings"]}</p>
+          <ul className="list-disc list-inside">
+            {location.state.warnings.map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {error && <p className="mb-3 text-red-400">{error}</p>}
       {people.length === 0 && (
         <EmptyState

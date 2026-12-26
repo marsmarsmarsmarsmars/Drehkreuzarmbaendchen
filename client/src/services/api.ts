@@ -382,6 +382,46 @@ export const issueBandToPerson = async (personId: number, bandId: number) => {
   return offlineWrite("post", `/persons/${personId}/issue`, { band_id: bandId });
 };
 
+// ---- Geo-Referenzdaten (PLZ/Ort/Vorwahl, opt-in) --------------------------------
+export type GeoSuggestion = { plz: string; ort: string };
+
+export type GeoSourceStatus = {
+  key: string;
+  name: string;
+  url: string;
+  license: string;
+  fingerprint: string | null;
+  last_modified: string | null;
+  changed_at: string | null;
+};
+
+export type GeoStatus = {
+  enabled: boolean;
+  interval_days: number;
+  last_sync: string | null;
+  area_codes: number;
+  plz_orte: number;
+  sources: GeoSourceStatus[];
+};
+
+/** Sync-Status + Quellen-Fingerprints (Admin). */
+export const fetchGeoStatus = async (): Promise<GeoStatus> => {
+  const res = await api.get("/geo/status");
+  return res.data as GeoStatus;
+};
+
+/** Fremddaten jetzt laden (Admin); liefert die Sync-Zusammenfassung. */
+export const triggerGeoSync = async (): Promise<any> => {
+  const res = await api.post("/geo/sync");
+  return res.data;
+};
+
+/** Autovervollständigung PLZ→Ort (jeder eingeloggte User). */
+export const fetchPlzSuggest = async (q: string): Promise<GeoSuggestion[]> => {
+  const res = await api.get("/geo/plz-suggest", { params: { q } });
+  return res.data as GeoSuggestion[];
+};
+
 // ---- Training groups ----------------------------------------------------------
 export const fetchGroups = async () => {
   const res = await api.get("/groups");

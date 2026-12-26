@@ -145,6 +145,168 @@ def normalize_phone(value: Optional[str]) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# PLZ/Ort/Vorwahl (Fremddaten, opt-in – siehe geodata.py)
+# ---------------------------------------------------------------------------
+
+_PLZ_RE = re.compile(r"^\d{5}$")
+
+
+def validate_plz(value: Optional[str]) -> Optional[str]:
+    """Postleitzahl prüfen: wenn non-empty, genau 5 Ziffern ((HTTP 400).
+
+    Die existence-Paar-Prüfung (PLZ ↔ Ort) erfolgt separat in
+    ``validate_person_location``, weil sie die Geo-Datenbank braucht.
+    """
+    value = (value or "").strip()
+    if value and not _PLZ_RE.match(value):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ungültige Postleitzahl: erwartet genau 5 Ziffern",
+        )
+    return value or None
+
+
+def _geo_table_ready(db: Session) -> bool:
+    """Ob die PLZ/Ort-Tabelle gefüllt ist (Opt-in: nur dann scharfe Prüfung)."""
+    return db.query(models.PlzOrt.id).first() is not None
+
+
+def plz_orte_for(db: Session, plz: str) -> Optional[List[str]]:
+    """Alle Ort-Namen zu einer PLZ (``None`` = Tabelle leer/nicht aktiv)."""
+    if not _geo_table_ready(db):
+        return None
+    rows = (
+        db.query(models.PlzOrt.ort)
+        .filter(models.PlzOrt.plz == plz)
+        .distinct()
+        .all()
+    )
+    return [r[0] for r in rows]
+
+
+def validate_person_location(
+    db: Session, plz: Optional[str], ort: Optional[str]
+) -> "tuple[Optional[str], Optional[str]]":
+    """PLZ/Ort validieren (scharf: HTTP 400 bei Fehler).
+
+    Regeln:
+
+    * PLZ non-empty → muss genau 5 Ziffern sein (immer, unabhängig vom Sync).
+    * Nur wenn die Geo-Tabelle gefüllt ist (Opt-in-Sync):
+      - PLZ non-empty → muss in der PLZ/Ort-Liste existieren.
+      - PLZ **und** Ort non-empty → der Ort muss zu dieser PLZ gehören.
+
+    Returns:
+        Bereinigtes ``(plz, ort)``-Paar (leere Strings → ``None``).
+    """
+    plz = validate_plz(plz)
+    ort = (ort or "").strip() or None
+    if plz and _geo_table_ready(db):
+        names = plz_orte_for(db, plz)
+        if not names:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unbekannte Postleitzahl: {plz}",
+            )
+        if ort:
+            wanted = ort.casefold()
+            if not any(name.casefold() == wanted for name in names):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Postleitzahl {plz} gehört nicht zum Ort „{ort}“"
+                    ),
+                )
+    return plz, ort
+
+
+def area_code_name(db: Session, code: str) -> Optional[str]:
+    """Ortsnetzname zur Vorwahl (ohne führende „0“), oder ``None``."""
+    if not code:
+        return None
+    row = db.query(models.AreaCode.name).filter(models.AreaCode.code == code).first()
+    return row[0] if row else None
+
+
+def person_warnings(db: Session, person: models.Person) -> List[str]:
+    """Weiche Warnungen zu einer Person (z. B. Vorwahl↔Ort-Missmatch).
+
+    Bewusst **nur Warnung** (kein HTTP-Fehler): Ortsnetzkennzahlen und
+    Ort/PLZ müssen nicht zwangsläufig zusammenpassen (z. B. Firmen-DC,
+    umgezogene Personen).  Geprüft wird nur, wenn die Vorwahl-Liste
+    (opt-in-Sync) gefüllt ist und ein Ort gesetzt ist.
+    """
+    warnings: List[str] = []
+    phone = (person.phone or "").strip()
+    ort = (person.ort or "").strip()
+    if not phone.startswith("+49") or not ort:
+        return warnings
+    national = phone[3:]  # „+49…“ → Nationalnummer ohne Länderkennung
+    if national.startswith("1"):
+        return warnings  # Mobilfunk (015x/016x/017x) hat keine Ortsvorwahl
+    # Längster Treffer gewinnt (Vorwahlen sind 2–5 Stellen lang).
+    for length in (5, 4, 3, 2):
+        code = national[:length]
+        if len(code) < length:
+            continue
+        name = area_code_name(db, code)
+        if name is None:
+            continue
+        if name.casefold() != ort.casefold():
+            warnings.append(
+                f"Vorwahl 0{code} gehört laut Bundesnetzagentur zum "
+                f"Ortsnetz „{name}“, nicht zum angegebenen Ort „{ort}“."
+            )
+        break
+    return warnings
+
+
+def replace_area_codes(db: Session, rows: List["tuple[str, Optional[str]]"]) -> None:
+    """Ortsnetzkennzahlen-Tabelle komplett ersetzen (Bulk, ein Commit)."""
+    db.query(models.AreaCode).delete()
+    if rows:
+        db.add_all([models.AreaCode(code=code, name=name) for code, name in rows])
+    db.commit()
+
+
+def replace_plz_orte(db: Session, rows: List["tuple[str, str, Optional[str]]"]) -> None:
+    """PLZ/Ort-Tabelle komplett ersetzen (Bulk, ein Commit)."""
+    db.query(models.PlzOrt).delete()
+    if rows:
+        db.add_all(
+            [models.PlzOrt(plz=plz, ort=ort, bundesland=bl) for plz, ort, bl in rows]
+        )
+    db.commit()
+
+
+def count_area_codes(db: Session) -> int:
+    return db.query(models.AreaCode.id).count()
+
+
+def count_plz_orte(db: Session) -> int:
+    return db.query(models.PlzOrt.id).count()
+
+
+def plz_suggest(db: Session, q: str, limit: int = 30) -> List[dict]:
+    """Autovervollständigung für das PLZ/Ort-Feld.
+
+    Reine Ziffernanfrage → PLZ-Präfix; sonst Ortsname-Teiltreffer
+    (case-insensitive).  Leere Tabelle (Opt-in aus) → leere Liste.
+    """
+    q = (q or "").strip()
+    if not q:
+        return []
+    query = db.query(models.PlzOrt.plz, models.PlzOrt.ort)
+    if q.isdigit():
+        query = query.filter(models.PlzOrt.plz.like(q + "%"))
+    else:
+        query = query.filter(func.lower(models.PlzOrt.ort).like(f"%{q.lower()}%"))
+    rows = query.order_by(models.PlzOrt.plz).limit(limit).all()
+    return [{"plz": plz, "ort": ort} for plz, ort in rows]
+
+
+
+# ---------------------------------------------------------------------------
 # User handling
 # ---------------------------------------------------------------------------
 
@@ -722,7 +884,10 @@ def create_person(
     username: Optional[str] = None,
     email: Optional[str] = None,
     phone: Optional[str] = None,
+    plz: Optional[str] = None,
+    ort: Optional[str] = None,
 ) -> models.Person:
+    plz, ort = validate_person_location(db, plz, ort)
     person = models.Person(
         surname=surname,
         given_name=given_name,
@@ -735,6 +900,8 @@ def create_person(
         username=username,
         email=validate_email(email),
         phone=normalize_phone(phone),
+        plz=plz,
+        ort=ort,
     )
     db.add(person)
     db.commit()
@@ -753,6 +920,8 @@ def upsert_person(
     username: Optional[str] = None,
     email: Optional[str] = None,
     phone: Optional[str] = None,
+    plz: Optional[str] = None,
+    ort: Optional[str] = None,
 ) -> "tuple[models.Person, bool]":
     """Create a person, or update the existing one when ``uid`` matches."""
     existing = None
@@ -775,6 +944,12 @@ def upsert_person(
             person.email = validate_email(email)
         if phone is not None:
             person.phone = normalize_phone(phone)
+        if plz is not None or ort is not None:
+            person.plz, person.ort = validate_person_location(
+                db,
+                plz if plz is not None else person.plz,
+                ort if ort is not None else person.ort,
+            )
         db.commit()
         db.refresh(person)
         return person, False
@@ -789,8 +964,11 @@ def upsert_person(
         username=username,
         email=email,
         phone=phone,
+        plz=plz,
+        ort=ort,
     )
     return person, True
+
 
 
 def get_all_persons(db: Session) -> List[models.Person]:
@@ -838,6 +1016,8 @@ def update_person(
     username: Optional[str] = None,
     email: Optional[str] = None,
     phone: Optional[str] = None,
+    plz: Optional[str] = None,
+    ort: Optional[str] = None,
 ) -> models.Person:
     person = get_person(db, person_id)
     if surname is not None:
@@ -859,6 +1039,12 @@ def update_person(
         person.email = validate_email(email)
     if phone is not None:
         person.phone = normalize_phone(phone)
+    if plz is not None or ort is not None:
+        person.plz, person.ort = validate_person_location(
+            db,
+            plz if plz is not None else person.plz,
+            ort if ort is not None else person.ort,
+        )
     db.commit()
     db.refresh(person)
     return person

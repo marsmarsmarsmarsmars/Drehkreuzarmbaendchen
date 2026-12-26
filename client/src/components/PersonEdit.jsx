@@ -10,6 +10,7 @@ import {
 } from "../services/api.ts";
 import { formatDateTime } from "./BandHistoryModal.jsx";
 import { useSessionDraft, readSessionDraft } from "../hooks/useSessionDraft.js";
+import { useGeoSuggestions } from "../hooks/useGeoSuggestions.js";
 import i18n from "../i18n/de.json";
 
 const ACTION_KEYS = {
@@ -33,6 +34,8 @@ const FIELDS = [
   { key: "username", label: i18n["people.field.username"], type: "text" },
   { key: "email", label: i18n["people.email"], type: "email" },
   { key: "phone", label: i18n["people.field.phone"], type: "tel" },
+  { key: "plz", label: i18n["people.field.plz"], type: "text", inputMode: "numeric", maxLength: 5 },
+  { key: "ort", label: i18n["people.field.ort"], type: "text", list: "person-ort-options" },
 ];
 
 function PersonHistory({ personId, onClose }) {
@@ -105,8 +108,11 @@ export default function PersonEdit() {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [saveError, setSaveError] = useState("");
+  const [warnings, setWarnings] = useState([]);
   const [saving, setSaving] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  // PLZ→Ort-Vorschläge (Fremddaten, opt-in; leer ohne Geo-Sync).
+  const ortOptions = useGeoSuggestions(fields?.plz || "");
 
   const loadBands = useCallback(async () => {
     try {
@@ -133,6 +139,8 @@ export default function PersonEdit() {
           username: p.username || "",
           email: p.email || "",
           phone: p.phone || "",
+          plz: p.plz || "",
+          ort: p.ort || "",
         };
         // Unsicher gespeicherter Entwurf (falls vorhanden) schlägt die
         // Serverdaten – der Nutzer verliert seine Eingabe nicht.
@@ -161,7 +169,8 @@ export default function PersonEdit() {
       const payload = { ...fields };
       // Datum: leer → null (PATCH: Feld bleibt unverändert/leer; "" wäre 422)
       payload.birthdate = fields.birthdate || null;
-      await updatePerson(pid, payload);
+      const res = await updatePerson(pid, payload);
+      setWarnings(res && !res.offline ? res.warnings || [] : []);
       clearDraft();
       setInfo(i18n["people.saved"]);
       loadBands();
@@ -212,13 +221,31 @@ export default function PersonEdit() {
               <input
                 id={f.key === "surname" ? "person-name" : "person-" + f.key}
                 type={f.type}
+                inputMode={f.inputMode}
+                maxLength={f.maxLength}
+                list={f.list}
                 value={fields[f.key]}
                 onChange={(e) => set(f.key, e.target.value)}
                 className="w-full border border-moon-600 rounded px-2 py-1 bg-moon-900 text-white"
               />
             </label>
           ))}
+          <datalist id="person-ort-options">
+            {ortOptions.map((o) => (
+              <option key={o.plz + "-" + o.ort} value={o.ort} />
+            ))}
+          </datalist>
           {saveError && <p className="text-red-400">{saveError}</p>}
+          {warnings.length > 0 && (
+            <div className="text-amber-300">
+              <p className="font-semibold">{i18n["people.warnings"]}</p>
+              <ul className="list-disc list-inside">
+                {warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {info && <p className="text-green-400">{info}</p>}
           <div className="flex gap-2">
             <button
