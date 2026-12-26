@@ -55,7 +55,7 @@ npm run dev
 ```bash
 npx playwright test --project=chromium   # headless, Config: playwright.config.ts im Projekt-Root
 ```
-- Tests liegen in `tests/e2e/`; der Smoke-Test braucht `E2E_USER`/`E2E_PASS` (Default `admin`/`admin`), legt bei `first_setup=true` den Test-Admin selbst an.
+- Tests liegen in `tests/e2e/`; Zugangsdaten kommen zentral aus `tests/e2e/credentials.ts` (Reihenfolge: gitignorete Datei `tests/e2e/credentials.json` → ENV `E2E_USER`/`E2E_PASS` → Default `admin`/`admin123`), legt bei `first_setup=true` den Test-Admin selbst an. Konkrete Konfigurationsbeispiele (z. B. DLRG-Logo-URLs) gehören in die gitignorete Datei `docs/konfigurationsbeispiele.md`, nie ins Repo.
 - `playwright.config.ts` startet Backend (uvicorn, Port 8000) und Frontend (Vite, Port 5173) automatisch als `webServer` (`reuseExistingServer:true`). Voraussetzung: `backend/.venv` existiert.
 - Wiederverwendbarer Agenten-Befehl: `/testen` (`.opencode/commands/testen.md`) – führt komplette E2E-Prüfung mit automatischer Fehlerkorrektur durch.
 

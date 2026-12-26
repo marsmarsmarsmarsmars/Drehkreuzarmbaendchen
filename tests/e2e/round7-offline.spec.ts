@@ -19,8 +19,7 @@ import type { APIRequestContext } from '@playwright/test';
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin123';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 // Eigenes Nummern-/Namensfenster, wechselt pro Lauf. Jeder Test bekommt ein
 // eigenes, fest versetztes Fenster (4,0M / 4,2M / 4,4M), damit sich Tests

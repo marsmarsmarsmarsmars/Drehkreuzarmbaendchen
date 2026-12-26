@@ -32,8 +32,7 @@ import type { Socket } from 'node:net';
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin123';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 // Eigenes Namensfenster: wechselt jede Sekunde (Kollision praktisch ausgeschlossen)
 const base = 700000 + (Math.floor(Date.now() / 1000) % 1_000_000);

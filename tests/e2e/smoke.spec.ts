@@ -4,15 +4,14 @@ import { test, expect } from '@playwright/test';
  * E2E-Smoke-Test – Drehkreuz-Armbändchen
  * Läuft headless in der OpenCode-Sandbox (Chromium).
  *
- * Login-Zugangsdaten: per Umgebungsvariablen setzen
- *   E2E_USER / E2E_PASS  (Default: admin/admin)
+ * Login-Zugangsdaten: zentral über tests/e2e/credentials.ts
+ * (Reihenfolge: credentials.json → ENV E2E_USER/E2E_PASS → admin/admin123)
  * Bei first_setup=true wird der Test-Admin erst via Setup-Screen angelegt,
  * da dann auf der Login-Seite nur der Link „Ersten Admin anlegen" gezeigt wird.
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 test.describe('Drehkreuz-Armbändchen', () => {
   test('API erreichbar, First-Setup-Status lesbar', async ({ request }) => {

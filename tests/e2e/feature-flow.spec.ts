@@ -20,8 +20,7 @@ import guideDe from '../../client/src/i18n/de.json';
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin123';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 // Eigenes Nummernfenster: wechselt alle Sekunden (10-Bänder-Schritt)
 const base = 500000 + (Math.floor(Date.now() / 1000) % 200000) * 10;

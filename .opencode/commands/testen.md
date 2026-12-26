@@ -11,7 +11,7 @@ Vorbereitung:
 
 Tests:
 4. Führe `npx playwright test --project=chromium` aus (headless; Config: `playwright.config.ts` im Projekt-Root, Tests unter `tests/`). Logge dich dabei in die Web-App ein und teste sie end-to-end durch:
-   - Login (Zugangsdaten via `E2E_USER`/`E2E_PASS`, sonst `admin`/`admin`; bei first_setup=true erst Admin anlegen)
+   - Login (Zugangsdaten zentral via `tests/e2e/credentials.ts`: gitignorete Datei `tests/e2e/credentials.json` → ENV → Default `admin`/`admin123`; bei first_setup=true erst Admin anlegen)
    - Dashboard lädt vollständig, keine Konsolenfehler
    - Mindestens einen kompletten Geschäftsflow: Nummernkreis anlegen → Band ausgeben (ISSUE) → Band zurückgeben (RETURN) → Zustände im Dashboard/der API prüfen
    - Deutsche UI-Texte stimmen, Layout nicht kaputt (mobile Breite 390px zusätzlich prüfen)

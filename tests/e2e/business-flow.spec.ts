@@ -15,8 +15,7 @@ import { test, expect, Page } from '@playwright/test';
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 /**
  * Legt bei first_setup den Admin über den UI-Setup-Screen an und meldet

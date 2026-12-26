@@ -23,8 +23,7 @@ import type { AddressInfo } from 'node:net';
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin123';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 const base = 800000 + (Math.floor(Date.now() / 1000) % 100_000);
 

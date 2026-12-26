@@ -21,8 +21,7 @@ import { test, expect, Page } from '@playwright/test';
  */
 
 const API = 'http://localhost:8000/api';
-const E2E_USER = process.env.E2E_USER || 'admin';
-const E2E_PASS = process.env.E2E_PASS || 'admin123';
+import { E2E_USER, E2E_PASS } from './credentials';
 
 // Eigenes Nummernfenster: wechselt alle Sekunden (10-Bänder-Schritt)
 const base = 1000000 + (Math.floor(Date.now() / 1000) % 100000) * 10;
