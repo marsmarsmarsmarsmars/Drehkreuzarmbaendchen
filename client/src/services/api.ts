@@ -540,10 +540,25 @@ export const fetchOAuthProviders = async (): Promise<OAuthProviderInfo[]> => {
   return res.data as OAuthProviderInfo[];
 };
 
+// Das OAuth-Session-Cookie ist einmalig nutzbar (das Backend löscht es per
+// Response-Header). React.StrictMode ruft Effekte im Dev-Modus doppelt aus –
+// ohne Teilung würde der zweite Request ohne Cookie laufen (401), obwohl der
+// erste erfolgreich war. Deshalb wird der laufende Request geteilt: beide
+// Aufrufer erhalten dasselbe Ergebnis; nach Abschluss ist der Speicher wieder
+// frei für den nächsten OAuth-Flow.
+let exchangePromise: Promise<LoginResponse> | null = null;
+
 /** Kurzlebiges OAuth-Session-Cookie gegen ein volles Access-Token tauschen. */
-export const exchangeOAuthSession = async (): Promise<LoginResponse> => {
-  const res = await api.get("/auth/oauth/exchange");
-  return res.data as LoginResponse;
+export const exchangeOAuthSession = (): Promise<LoginResponse> => {
+  if (!exchangePromise) {
+    exchangePromise = api
+      .get("/auth/oauth/exchange")
+      .then((res) => res.data as LoginResponse)
+      .finally(() => {
+        exchangePromise = null;
+      });
+  }
+  return exchangePromise;
 };
 
 // ---- Settings (Punkt 43) -------------------------------------------------------

@@ -16,6 +16,7 @@ import { test, expect, Page, APIRequestContext } from '@playwright/test';
 
 const API = 'http://localhost:8000/api';
 import { E2E_USER, E2E_PASS } from './credentials';
+import { ensureFirstUser } from './helpers';
 
 // 1×1-Pixel-PNG (rot) als Data-URI: Testet die Logo-Einbindung ohne Netzwerk.
 const RED_PX =
@@ -75,6 +76,7 @@ test.describe('Erscheinungsbild: Skins, Logo, Umgebungs-Badge', () => {
   test.describe.configure({ mode: 'serial' });
 
   test.beforeAll(async ({ request }) => {
+    await ensureFirstUser(request);
     await resetAppearance(request);
   });
 

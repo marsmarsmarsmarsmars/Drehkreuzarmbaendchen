@@ -19,6 +19,7 @@ import { test, expect, Page, APIRequestContext } from '@playwright/test';
 
 const API = 'http://localhost:8000/api';
 import { E2E_USER, E2E_PASS } from './credentials';
+import { ensureFirstUser } from './helpers';
 
 const base = 900000 + (Math.floor(Date.now() / 1000) % 90000) * 10;
 
@@ -68,6 +69,7 @@ test.describe('Geo-Referenzdaten: PLZ/Ort/Vorwahl (opt-in)', () => {
   test.describe.configure({ mode: 'serial' });
 
   test.beforeAll(async ({ request }) => {
+    await ensureFirstUser(request);
     const token = await apiLogin(request, E2E_USER, E2E_PASS);
     const res = await request.post(`${API}/geo/sync`, {
       headers: { Authorization: `Bearer ${token}` },
